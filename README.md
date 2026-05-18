@@ -1,0 +1,2 @@
+# finminer
+finminer
