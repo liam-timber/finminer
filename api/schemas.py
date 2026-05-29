@@ -15,6 +15,29 @@ class StockOut(BaseModel):
     updated_at: datetime
 
 
+class FinancialRankOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    market_gubun: str
+    rank_gubun1: str
+    rank: int
+    shcode: str
+    hname: str
+    salesgrowth: float | None
+    operatingincomegrowt: float | None
+    ordinaryincomegrowth: float | None
+    liabilitytoequity: float | None
+    enterpriseratio: float | None
+    eps: float | None
+    bps: float | None
+    roe: float | None
+    per: float | None
+    pbr: float | None
+    peg: float | None
+    collected_at: datetime
+
+
 class CollectRunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
