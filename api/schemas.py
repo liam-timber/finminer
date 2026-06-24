@@ -15,13 +15,10 @@ class StockOut(BaseModel):
     updated_at: datetime
 
 
-class FinancialRankOut(BaseModel):
+class FinancialDataOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
-    market_gubun: str
-    rank_gubun1: str
-    rank: int
+    market: str
     shcode: str
     hname: str
     salesgrowth: float | None

@@ -3,7 +3,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import CollectRun, FinancialRank, Stock
+from .models import CollectRun, FinancialData, Stock
 from .session import get_session, init_db
 
 
@@ -52,13 +52,8 @@ def _to_float(value: object) -> float | None:
         return None
 
 
-def save_financial_ranks(
-    *,
-    market_gubun: str,
-    rank_gubun1: str,
-    rows: list[dict],
-) -> int:
-    """t3341 재무순위 스냅샷 저장 (매 수집마다 새 행 추가)."""
+def save_financial_data(market: str, rows: list[dict]) -> int:
+    """t3341 재무데이터를 (market, shcode) 기준으로 upsert. 순위는 저장하지 않음."""
     init_db()
     now = datetime.utcnow()
     saved = 0
@@ -67,44 +62,40 @@ def save_financial_ranks(
             shcode = str(row.get("shcode", "")).strip()
             if not shcode:
                 continue
-            session.add(
-                FinancialRank(
-                    market_gubun=market_gubun,
-                    rank_gubun1=rank_gubun1,
-                    rank=int(row.get("rank") or 0),
-                    shcode=shcode,
-                    hname=str(row.get("hname", "")).strip(),
-                    salesgrowth=_to_float(row.get("salesgrowth")),
-                    operatingincomegrowt=_to_float(row.get("operatingincomegrowt")),
-                    ordinaryincomegrowth=_to_float(row.get("ordinaryincomegrowth")),
-                    liabilitytoequity=_to_float(row.get("liabilitytoequity")),
-                    enterpriseratio=_to_float(row.get("enterpriseratio")),
-                    eps=_to_float(row.get("eps")),
-                    bps=_to_float(row.get("bps")),
-                    roe=_to_float(row.get("roe")),
-                    per=_to_float(row.get("per")),
-                    pbr=_to_float(row.get("pbr")),
-                    peg=_to_float(row.get("peg")),
-                    collected_at=now,
-                )
-            )
+            obj = session.get(FinancialData, (market, shcode))
+            if obj is None:
+                obj = FinancialData(market=market, shcode=shcode)
+                session.add(obj)
+            obj.hname = str(row.get("hname", "")).strip()
+            obj.salesgrowth = _to_float(row.get("salesgrowth"))
+            obj.operatingincomegrowt = _to_float(row.get("operatingincomegrowt"))
+            obj.ordinaryincomegrowth = _to_float(row.get("ordinaryincomegrowth"))
+            obj.liabilitytoequity = _to_float(row.get("liabilitytoequity"))
+            obj.enterpriseratio = _to_float(row.get("enterpriseratio"))
+            obj.eps = _to_float(row.get("eps"))
+            obj.bps = _to_float(row.get("bps"))
+            obj.roe = _to_float(row.get("roe"))
+            obj.per = _to_float(row.get("per"))
+            obj.pbr = _to_float(row.get("pbr"))
+            obj.peg = _to_float(row.get("peg"))
+            obj.collected_at = now
             saved += 1
     return saved
 
 
-def list_financial_ranks(
+def list_financial_data(
     session: Session,
     *,
-    market_gubun: str | None = None,
-    rank_gubun1: str | None = None,
+    market: str | None = None,
+    q: str | None = None,
     limit: int = 100,
     offset: int = 0,
-) -> list[FinancialRank]:
-    stmt = select(FinancialRank).order_by(FinancialRank.collected_at.desc(), FinancialRank.rank)
-    if market_gubun:
-        stmt = stmt.where(FinancialRank.market_gubun == market_gubun)
-    if rank_gubun1:
-        stmt = stmt.where(FinancialRank.rank_gubun1 == rank_gubun1)
+) -> list[FinancialData]:
+    stmt = select(FinancialData).order_by(FinancialData.shcode)
+    if market:
+        stmt = stmt.where(FinancialData.market == market)
+    if q:
+        stmt = stmt.where(FinancialData.hname.contains(q) | FinancialData.shcode.contains(q))
     stmt = stmt.limit(limit).offset(offset)
     return list(session.scalars(stmt).all())
 

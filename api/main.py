@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
-from api.schemas import CollectRunOut, FinancialRankOut, StockOut
+from api.schemas import CollectRunOut, FinancialDataOut, StockOut
 from db import repository
 
 load_dotenv()
@@ -56,18 +56,14 @@ def get_collect_runs(
     return repository.list_collect_runs(db, limit=limit)
 
 
-@app.get("/api/financial-ranks", response_model=list[FinancialRankOut])
-def get_financial_ranks(
-    market_gubun: str | None = Query(None, description="0=전체, 1=코스피, 2=코스닥"),
-    rank_gubun1: str | None = Query(None, description="순위 기준 (1~9, a, b)"),
+@app.get("/api/financial-data", response_model=list[FinancialDataOut])
+def get_financial_data(
+    market: str | None = Query(None, description="KOSPI 또는 KOSDAQ"),
+    q: str | None = Query(None, description="종목명·코드 검색"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
-) -> list[FinancialRankOut]:
-    return repository.list_financial_ranks(
-        db,
-        market_gubun=market_gubun,
-        rank_gubun1=rank_gubun1,
-        limit=limit,
-        offset=offset,
+) -> list[FinancialDataOut]:
+    return repository.list_financial_data(
+        db, market=market, q=q, limit=limit, offset=offset
     )

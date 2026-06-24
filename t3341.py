@@ -17,7 +17,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from db.repository import record_collect_run, save_financial_ranks
+from db.repository import record_collect_run, save_financial_data
 from ls.client import LSApiError
 from ls.config import base_url
 from ls.investinfo import fetch_t3341
@@ -155,11 +155,7 @@ def main() -> int:
     if success:
         logger.info("received %d rows in %.2fs", len(rows), elapsed)
         if not args.no_db:
-            db_count = save_financial_ranks(
-                market_gubun=args.gubun,
-                rank_gubun1=args.gubun1,
-                rows=rows,
-            )
+            db_count = save_financial_data(market_label, rows)
             run_id = record_collect_run(
                 tr_cd="t3341",
                 gubun=args.gubun,
