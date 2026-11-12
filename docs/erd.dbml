@@ -1,0 +1,294 @@
+// finminer ERD 초안 (dbdiagram.io에 붙여넣어 확인)
+// 범위: 종목·시세·재무·배당·공시·기업 이벤트·수집 이력
+// 제외: 무역 수출입(출처 미정), 뉴스 — 출처 확정 후 추가
+
+Project finminer {
+  database_type: 'MySQL'
+}
+
+// ───────────────────────── Enums ─────────────────────────
+
+Enum market {
+  KOSPI
+  KOSDAQ
+}
+
+Enum stock_type {
+  COMMON     [note: '보통주']
+  PREFERRED  [note: '우선주']
+}
+
+Enum data_source {
+  KRX
+  KIS   [note: '한국투자증권 Open API']
+  DART
+}
+
+Enum report_code {
+  Q1      [note: '1분기보고서 (DART 11013)']
+  H1      [note: '반기보고서 (DART 11012)']
+  Q3      [note: '3분기보고서 (DART 11014)']
+  ANNUAL  [note: '사업보고서 (DART 11011)']
+}
+
+Enum fs_div {
+  CFS  [note: '연결재무제표']
+  OFS  [note: '별도재무제표']
+}
+
+Enum statement_type {
+  BS   [note: '재무상태표']
+  IS   [note: '손익계산서']
+  CIS  [note: '포괄손익계산서']
+  CF   [note: '현금흐름표']
+  SCE  [note: '자본변동표']
+}
+
+Enum corporate_event_type {
+  STOCK_SPLIT        [note: '액면분할']
+  REVERSE_SPLIT      [note: '액면병합']
+  BONUS_ISSUE        [note: '무상증자']
+  RIGHTS_OFFERING    [note: '유상증자']
+  CAPITAL_REDUCTION  [note: '감자']
+  MERGER             [note: '합병']
+  SPIN_OFF           [note: '분할']
+}
+
+Enum dividend_kind {
+  ANNUAL     [note: '결산배당']
+  INTERIM    [note: '중간배당']
+  QUARTERLY  [note: '분기배당']
+}
+
+Enum dividend_type {
+  CASH   [note: '현금배당']
+  STOCK  [note: '주식배당']
+}
+
+Enum run_status {
+  RUNNING
+  SUCCESS
+  FAILED
+}
+
+// ───────────────────────── 기준 데이터 ─────────────────────────
+
+Table company {
+  id            bigint       [pk, increment]
+  corp_code     char(8)      [not null, unique, note: 'DART 고유번호']
+  name          varchar(100) [not null]
+  name_en       varchar(200)
+  fiscal_month  tinyint      [not null, default: 12, note: '결산월']
+  created_at    datetime     [not null]
+  updated_at    datetime     [not null]
+
+  Note: '회사 단위. 재무제표는 회사에 붙는다 (보통주·우선주가 같은 재무를 공유)'
+}
+
+Table stock {
+  id             bigint       [pk, increment]
+  company_id     bigint       [ref: > company.id, note: 'DART 고유번호가 없는 종목 대비 nullable']
+  stock_code     char(6)      [not null, unique, note: '단축코드 (005930)']
+  isin           char(12)     [not null, unique, note: '표준코드 (KR7005930003)']
+  name           varchar(100) [not null]
+  market         market       [not null]
+  stock_type     stock_type   [not null]
+  listed_date    date
+  delisted_date  date         [note: 'null = 상장 중. 폐지 종목도 삭제하지 않음']
+  created_at     datetime     [not null]
+  updated_at     datetime     [not null]
+
+  Note: '''
+  종목 마스터. 시세·배당·기업 이벤트는 종목에 붙는다.
+  폐지된 종목코드가 나중에 재사용될 수 있으니, 실제 발생하면 stock_code unique를 (stock_code, listed_date)로 완화.
+  '''
+}
+
+Table trading_calendar {
+  trade_date  date         [pk]
+  is_open     boolean      [not null]
+  note        varchar(100) [note: '휴장 사유']
+
+  Note: '매일 수집 시 휴장일 판단, 배당락일 계산(기준일 직전 거래일)에 사용'
+}
+
+// ───────────────────────── 시세 ─────────────────────────
+
+Table daily_price {
+  stock_id       bigint      [not null, ref: > stock.id]
+  trade_date     date        [not null, ref: > trading_calendar.trade_date]
+  open_price     bigint
+  high_price     bigint
+  low_price      bigint
+  close_price    bigint      [not null]
+  volume         bigint      [note: '거래량(주)']
+  trading_value  bigint      [note: '거래대금(원)']
+  market_cap     bigint      [note: '시가총액(원)']
+  listed_shares  bigint      [note: '상장주식수']
+  source         data_source [not null]
+  collected_at   datetime    [not null]
+
+  indexes {
+    (stock_id, trade_date) [pk]
+    trade_date
+  }
+
+  Note: '''
+  원주가(수정 전)만 저장. 수정주가는 corporate_event.adjust_factor로 계산.
+  같은 (종목, 거래일)은 upsert → 재수집해도 중복 없음.
+  '''
+}
+
+Table corporate_event {
+  id             bigint               [pk, increment]
+  stock_id       bigint               [not null, ref: > stock.id]
+  event_type     corporate_event_type [not null]
+  ex_date        date                 [not null, note: '권리락일·변경상장일 등 가격이 바뀌는 날']
+  record_date    date                 [note: '기준일']
+  adjust_factor  decimal(20,10)       [note: 'ex_date 이전 가격에 곱할 수정 계수']
+  disclosure_id  bigint               [ref: > disclosure.id]
+  description    varchar(500)
+  created_at     datetime             [not null]
+
+  indexes {
+    (stock_id, ex_date)
+  }
+}
+
+// ───────────────────────── 공시 ─────────────────────────
+
+Table disclosure {
+  id             bigint       [pk, increment]
+  rcept_no       char(14)     [not null, unique, note: 'DART 접수번호']
+  corp_code      char(8)      [not null]
+  company_id     bigint       [ref: > company.id, note: '관리 대상 회사가 아니면 null']
+  report_name    varchar(300) [not null]
+  filer_name     varchar(100)
+  rcept_date     date         [not null]
+  is_correction  boolean      [not null, default: false, note: '정정공시 여부']
+  remark         varchar(20)  [note: 'DART rm (유·코·채·연·정 등)']
+  created_at     datetime     [not null]
+
+  indexes {
+    (company_id, rcept_date)
+    rcept_date
+  }
+
+  Note: '매일 공시 목록을 저장하고, 보고서 종류에 따라 재무·배당·기업 이벤트 수집을 트리거 (Kafka 이벤트)'
+}
+
+// ───────────────────────── 재무 ─────────────────────────
+
+Table financial_report {
+  id             bigint      [pk, increment]
+  company_id     bigint      [not null, ref: > company.id]
+  fiscal_year    smallint    [not null, note: '사업연도']
+  report_code    report_code [not null]
+  fs_div         fs_div      [not null]
+  disclosure_id  bigint      [not null, ref: > disclosure.id, note: '최신 정정본 공시']
+  currency       char(3)     [not null, default: 'KRW']
+  collected_at   datetime    [not null]
+
+  indexes {
+    (company_id, fiscal_year, report_code, fs_div) [unique]
+  }
+
+  Note: '정정공시가 나오면 disclosure_id를 갱신하고 financial_item을 다시 적재 (최신본만 유지)'
+}
+
+Table financial_item {
+  id                   bigint         [pk, increment]
+  financial_report_id  bigint         [not null, ref: > financial_report.id]
+  statement_type       statement_type [not null]
+  account_id           varchar(200)   [not null, note: 'DART account_id (ifrs-full_Revenue 등). 비표준이면 -표준계정코드미사용-']
+  account_name         varchar(200)   [not null]
+  amount               decimal(24,2)  [note: '당기 금액 (분기보고서는 3개월)']
+  cumulative_amount    decimal(24,2)  [note: '당기 누적 금액']
+  ord                  int            [note: 'DART 표시 순서']
+
+  indexes {
+    (financial_report_id, statement_type, account_id)
+  }
+
+  Note: 'DART 전체 재무제표 원본 그대로. 분석은 financial_metric을 사용'
+}
+
+Table standard_account {
+  code            varchar(50)    [pk, note: 'REVENUE, OPERATING_INCOME, NET_INCOME, TOTAL_ASSETS ...']
+  name            varchar(100)   [not null]
+  statement_type  statement_type [not null]
+  is_flow         boolean        [not null, note: 'true = 기간 값(손익·현금흐름, 4분기 차감 계산 대상), false = 시점 값(재무상태)']
+}
+
+Table account_mapping {
+  id                     bigint       [pk, increment]
+  standard_account_code  varchar(50)  [not null, ref: > standard_account.code]
+  account_id             varchar(200) [note: 'DART account_id로 매칭']
+  account_name           varchar(200) [note: 'account_id가 비표준일 때 이름으로 매칭']
+  company_id             bigint       [ref: > company.id, note: 'null = 공통 규칙, 값 = 회사별 예외']
+  priority               int          [not null, default: 0]
+
+  Note: '회사마다 다른 계정을 표준 계정으로 묶는 규칙'
+}
+
+Table financial_metric {
+  company_id             bigint        [not null, ref: > company.id]
+  fiscal_year            smallint      [not null]
+  fiscal_quarter         tinyint       [not null, note: '1~4']
+  fs_div                 fs_div        [not null]
+  standard_account_code  varchar(50)   [not null, ref: > standard_account.code]
+  amount                 decimal(24,2) [not null, note: '분기 단독 값. 4분기 = 연간 - 3분기 누적 (is_flow 계정만)']
+  financial_report_id    bigint        [not null, ref: > financial_report.id, note: '계산 근거 보고서']
+  calculated_at          datetime      [not null]
+
+  indexes {
+    (company_id, fiscal_year, fiscal_quarter, fs_div, standard_account_code) [pk]
+  }
+
+  Note: '조회·차트·지표 계산용 정규화 테이블 (financial_item에서 파생)'
+}
+
+// ───────────────────────── 배당 ─────────────────────────
+
+Table dividend {
+  id                  bigint        [pk, increment]
+  stock_id            bigint        [not null, ref: > stock.id, note: '보통주·우선주 배당금이 달라 종목 단위']
+  fiscal_year         smallint      [not null]
+  dividend_kind       dividend_kind [not null]
+  dividend_type       dividend_type [not null]
+  record_date         date          [not null, note: '배당 기준일 (12/31 고정 아님)']
+  ex_dividend_date    date          [note: '배당락일 = 기준일 직전 거래일 (trading_calendar로 계산)']
+  payment_date        date          [note: '지급(예정)일']
+  dividend_per_share  decimal(15,2) [not null, note: '주당 배당금(원) 또는 주식배당 주수']
+  dividend_yield      decimal(8,4)  [note: '시가배당률(%)']
+  disclosure_id       bigint        [ref: > disclosure.id, note: '배당결정 공시']
+  source              data_source   [not null]
+  created_at          datetime      [not null]
+  updated_at          datetime      [not null]
+
+  indexes {
+    (stock_id, record_date, dividend_kind, dividend_type) [unique]
+  }
+
+  Note: '배당성향은 연간 배당총액 / 지배주주 순이익으로 financial_metric과 함께 계산'
+}
+
+// ───────────────────────── 수집 이력 ─────────────────────────
+
+Table collection_run {
+  id             bigint      [pk, increment]
+  job_name       varchar(50) [not null, note: 'DAILY_PRICE, DISCLOSURE, FINANCIAL, DIVIDEND, BACKFILL_PRICE ...']
+  target_date    date        [note: '수집 대상 일자 (백필은 시작일)']
+  status         run_status  [not null]
+  total_count    int
+  success_count  int
+  started_at     datetime    [not null]
+  finished_at    datetime
+  error_message  text
+
+  indexes {
+    (job_name, target_date)
+  }
+
+  Note: '실패한 날짜 재수집, 백필 진행 상황 추적용. API 토큰은 DB가 아니라 Redis에 보관'
+}

@@ -35,7 +35,7 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 |---|---|
 | 언어 | Kotlin 2.3 (JVM 21) |
 | 프레임워크 | Spring Boot 4.1 (Web MVC, Data JPA, Validation, Actuator) |
-| 데이터베이스 | PostgreSQL 17 (Docker) |
+| 데이터베이스 | MySQL 8.4 (Docker) |
 | DB 마이그레이션 | Flyway |
 | 빌드 | Gradle (Kotlin DSL) |
 | 데이터 출처 | 증권사 Open API, DART, 네이버 뉴스, 무역 통계 (위 [데이터 출처](#데이터-출처) 참고) |
@@ -57,7 +57,8 @@ cp .env.example .env
 ```
 
 - `LS_APP_KEY`, `LS_APP_SECRET`: LS증권 Open API 키
-- `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`: `compose.yaml`이 읽어 PostgreSQL 계정을 만듭니다
+- `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`: `compose.yaml`이 읽어 MySQL 데이터베이스와 앱용 계정을 만듭니다
+- `MYSQL_ROOT_PASSWORD`: MySQL root 계정 비밀번호 (앱은 사용하지 않음)
 
 DB 계정은 볼륨이 처음 만들어질 때만 적용됩니다. 이후 `.env`의 비밀번호를 바꿔도 기존 DB에는 반영되지 않습니다.
 
@@ -71,7 +72,7 @@ docker compose up -d
 
 접속 정보는 팀 내부 채널로 공유합니다.
 
-데이터는 Docker 볼륨 `finminer_pgdata`에 저장되어 컨테이너를 다시 만들어도 유지됩니다.
+데이터는 Docker 볼륨 `finminer_mysqldata`에 저장되어 컨테이너를 다시 만들어도 유지됩니다.
 
 ### 3. 애플리케이션 실행
 
@@ -79,7 +80,7 @@ docker compose up -d
 ./gradlew bootRun
 ```
 
-- Spring Boot가 `compose.yaml`을 읽어 PostgreSQL 컨테이너가 꺼져 있으면 자동으로 띄우고 접속합니다.
+- Spring Boot가 `compose.yaml`을 읽어 MySQL 컨테이너가 꺼져 있으면 자동으로 띄우고 접속합니다.
 - 상태 확인: http://localhost:8080/actuator/health
 
 ## 데이터베이스 관리 규칙
@@ -99,13 +100,13 @@ docker compose up -d
 | `docker compose stop` | DB 정지 | 유지 |
 | `docker compose down` | 컨테이너 삭제 | 유지 |
 | `docker compose down -v` | 컨테이너와 볼륨 삭제 | **전부 삭제** |
-| `docker compose logs -f postgres` | DB 로그 보기 | — |
+| `docker compose logs -f mysql` | DB 로그 보기 | — |
 
 ## 프로젝트 구조
 
 ```
 finminer/
-├── compose.yaml                     # PostgreSQL 컨테이너 정의
+├── compose.yaml                     # MySQL 컨테이너 정의
 ├── build.gradle.kts                 # 빌드 설정, 의존성
 ├── .env                             # API 키 (git 제외)
 └── src/
