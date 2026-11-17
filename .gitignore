@@ -41,3 +41,9 @@ out/
 
 ### Secrets ###
 .env
+
+### erd ###
+/docs/erd/
+
+### tr_cd ###
+/tr_cd/
