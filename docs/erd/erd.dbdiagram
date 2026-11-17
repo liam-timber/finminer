@@ -1,0 +1,335 @@
+{
+  "version": "3.0.0",
+  "darkMode": true,
+  "gridEnabling": false,
+  "currentViewName": null,
+  "defaultView": {
+    "detailLevel": "All",
+    "relationshipMode": "All",
+    "tablePositions": [
+      {
+        "name": "company",
+        "schemaName": "public",
+        "x": 344.42919921875,
+        "y": 186
+      },
+      {
+        "name": "stock",
+        "schemaName": "public",
+        "x": 933.1328125,
+        "y": 53
+      },
+      {
+        "name": "trading_calendar",
+        "schemaName": "public",
+        "x": 344.42919921875,
+        "y": 12
+      },
+      {
+        "name": "daily_price",
+        "schemaName": "public",
+        "x": 1575.171875,
+        "y": 12
+      },
+      {
+        "name": "corporate_event",
+        "schemaName": "public",
+        "x": 1575.171875,
+        "y": 474
+      },
+      {
+        "name": "disclosure",
+        "schemaName": "public",
+        "x": 933.1328125,
+        "y": 483
+      },
+      {
+        "name": "financial_report",
+        "schemaName": "public",
+        "x": 1575.171875,
+        "y": 1366
+      },
+      {
+        "name": "financial_item",
+        "schemaName": "public",
+        "x": 2191.9052734375,
+        "y": 12
+      },
+      {
+        "name": "standard_account",
+        "schemaName": "public",
+        "x": 344.42919921875,
+        "y": 488
+      },
+      {
+        "name": "account_mapping",
+        "schemaName": "public",
+        "x": 933.1328125,
+        "y": 850
+      },
+      {
+        "name": "financial_metric",
+        "schemaName": "public",
+        "x": 2191.9052734375,
+        "y": 346
+      },
+      {
+        "name": "dividend",
+        "schemaName": "public",
+        "x": 1575.171875,
+        "y": 840
+      },
+      {
+        "name": "collection_run",
+        "schemaName": "public",
+        "x": 12,
+        "y": 12
+      }
+    ],
+    "tableGroupCollapseStates": [],
+    "stickyNoteLayouts": [],
+    "referencePaths": [
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "company",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "company_id"
+        ],
+        "secondTableName": "stock",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "stock",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "stock_id"
+        ],
+        "secondTableName": "daily_price",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "trade_date"
+        ],
+        "firstTableName": "trading_calendar",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "trade_date"
+        ],
+        "secondTableName": "daily_price",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "stock",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "stock_id"
+        ],
+        "secondTableName": "corporate_event",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "disclosure",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "disclosure_id"
+        ],
+        "secondTableName": "corporate_event",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "company",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "company_id"
+        ],
+        "secondTableName": "disclosure",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "company",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "company_id"
+        ],
+        "secondTableName": "financial_report",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "disclosure",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "disclosure_id"
+        ],
+        "secondTableName": "financial_report",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "financial_report",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "financial_report_id"
+        ],
+        "secondTableName": "financial_item",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "code"
+        ],
+        "firstTableName": "standard_account",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "standard_account_code"
+        ],
+        "secondTableName": "account_mapping",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "company",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "company_id"
+        ],
+        "secondTableName": "account_mapping",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "company",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "company_id"
+        ],
+        "secondTableName": "financial_metric",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "code"
+        ],
+        "firstTableName": "standard_account",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "standard_account_code"
+        ],
+        "secondTableName": "financial_metric",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "financial_report",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "financial_report_id"
+        ],
+        "secondTableName": "financial_metric",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "stock",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "stock_id"
+        ],
+        "secondTableName": "dividend",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      },
+      {
+        "firstFieldNames": [
+          "id"
+        ],
+        "firstTableName": "disclosure",
+        "firstSchemaName": "public",
+        "firstRelation": "1",
+        "secondFieldNames": [
+          "disclosure_id"
+        ],
+        "secondTableName": "dividend",
+        "secondSchemaName": "public",
+        "secondRelation": "*",
+        "checkPoints": []
+      }
+    ]
+  },
+  "views": {}
+}
