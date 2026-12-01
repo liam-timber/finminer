@@ -459,7 +459,9 @@ chmod +x gradlew   # 처음 한 번 (실행 권한이 없을 때)
 
 ## 데이터베이스 관리 규칙
 
-- 테이블 생성·변경은 **Flyway 마이그레이션 파일로만** 합니다.
+- 테이블 생성·변경은 **Flyway 마이그레이션 파일로만** 합니다. 스키마의 기준은 Flyway 하나입니다.
+  - Python 수집기는 테이블을 **읽고 쓰기만** 하고, 테이블을 만들거나 바꾸지 않습니다 (ORM 자동 생성 기능 사용 금지).
+  - Kotlin과 Python이 같은 테이블을 쓰므로, 컬럼을 바꾸면 양쪽 코드를 함께 수정합니다.
   - 위치: `src/main/resources/db/migration/`
   - 파일명: `V1__init.sql`, `V2__add_dividend.sql`처럼 버전 번호를 붙입니다.
   - 이미 적용된 파일은 수정하지 않고, 새 버전 파일을 추가합니다.
@@ -489,13 +491,22 @@ finminer/
 ├── docs/
 │   └── erd/                         # ERD (DBML, dbdiagram 레이아웃)
 ├── tr_cd/                           # 증권사 API 명세 자료 (TR 문서)
-└── src/
-    ├── main/
-    │   ├── kotlin/com/finminer/     # 애플리케이션 코드
-    │   └── resources/
-    │       ├── application.properties
-    │       └── db/migration/        # Flyway SQL 파일
-    └── test/kotlin/com/finminer/    # 테스트
+├── src/                             # API 서버 (Kotlin, Spring Boot)
+│   ├── main/
+│   │   ├── kotlin/com/finminer/     # 애플리케이션 코드
+│   │   └── resources/
+│   │       ├── application.properties
+│   │       └── db/migration/        # Flyway SQL 파일 (스키마의 기준)
+│   └── test/kotlin/com/finminer/    # 테스트
+├── collector/                       # 수집기 (Python) — 예정
+│   ├── pyproject.toml
+│   └── finminer_collector/
+│       ├── sources/                 # 출처별 어댑터 (krx, dart, kis, ls)
+│       ├── jobs/                    # 수집 작업 (일봉, 공시, 재무, 배당, VI)
+│       ├── queue/                   # Redis Streams 작업 큐, 워커, 호출 제한
+│       ├── db/                      # MySQL 저장 (upsert)
+│       └── enums.py                 # DB CHECK 제약과 같은 값
+└── research/                        # 분석·백테스트 (Python, 4단계) — 예정
 ```
 
 ## 면책
