@@ -151,97 +151,7 @@ VI 이력은 일별 데이터에 남지 않아 나중에 구할 수 없으므로
 
 설계 원칙을 실제 코드로 옮긴 예시입니다. 아직 구현 전이며, 구현하면서 이 예시를 기준으로 맞춥니다.
 
-### 1. 멱등 저장 (upsert)
-
-같은 (종목, 거래일)을 다시 수집해도 중복 없이 덮어씁니다. MySQL 8.0.19 이상 문법입니다.
-
-```sql
-INSERT INTO daily_price
-  (stock_id, trade_date, open_price, high_price, low_price, close_price,
-   volume, trading_value, market_cap, listed_shares, source, collected_at)
-VALUES
-  (1, '2026-11-20', 61000, 62000, 60500, 61800,
-   12345678, 760000000000, 368000000000000, 5969782550, 'KRX', NOW())
-AS new
-ON DUPLICATE KEY UPDATE
-  open_price    = new.open_price,
-  high_price    = new.high_price,
-  low_price     = new.low_price,
-  close_price   = new.close_price,
-  volume        = new.volume,
-  trading_value = new.trading_value,
-  market_cap    = new.market_cap,
-  listed_shares = new.listed_shares,
-  source        = new.source,
-  collected_at  = new.collected_at;
-```
-
-### 2. Point-in-time 재무 조회
-
-```sql
--- 서비스: 최신 정정본 기준 최근 분기
-SELECT *
-FROM financial_metric
-WHERE company_id = :companyId
-  AND fs_div = 'CFS'
-  AND is_latest = TRUE
-ORDER BY fiscal_year DESC, fiscal_quarter DESC
-LIMIT 1;
-
--- 백테스트: :asOf 시점에 시장이 알 수 있었던 최근 분기 (정정 전 버전일 수 있음)
-SELECT *
-FROM financial_metric
-WHERE company_id = :companyId
-  AND fs_div = 'CFS'
-  AND available_date <= :asOf
-ORDER BY fiscal_year DESC, fiscal_quarter DESC, available_date DESC
-LIMIT 1;
-```
-
-### 3. 생존자 편향 없는 유니버스
-
-```sql
--- :asOf 시점에 상장되어 있던 KOSDAQ 종목 (이후 폐지된 종목 포함)
-SELECT s.id, s.stock_code, h.name
-FROM stock s
-JOIN stock_history h
-  ON h.stock_id = s.id
- AND h.valid_from <= :asOf
- AND (h.valid_to IS NULL OR h.valid_to > :asOf)
-WHERE s.listed_date <= :asOf
-  AND (s.delisted_date IS NULL OR s.delisted_date > :asOf)
-  AND h.market = 'KOSDAQ';
-```
-
-### 4. 1분봉으로 상위 주기 봉 만들기
-
-`:intervalSec`에 300(5분), 600(10분), 900(15분), 3600(60분), 7200(120분)을 넣습니다. KST 09:00이 UTC 00:00이라 경계가 09:00부터 맞춰집니다.
-
-```sql
-SELECT
-  bucket                                               AS bar_time,
-  MAX(CASE WHEN rn_first = 1 THEN open_price END)      AS open_price,
-  MAX(high_price)                                      AS high_price,
-  MIN(low_price)                                       AS low_price,
-  MAX(CASE WHEN rn_last = 1 THEN close_price END)      AS close_price,
-  SUM(volume)                                          AS volume,
-  SUM(trading_value)                                   AS trading_value
-FROM (
-  SELECT
-    m.*,
-    FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(m.bar_time) / :intervalSec) * :intervalSec) AS bucket,
-    ROW_NUMBER() OVER (PARTITION BY FLOOR(UNIX_TIMESTAMP(m.bar_time) / :intervalSec) ORDER BY m.bar_time)      AS rn_first,
-    ROW_NUMBER() OVER (PARTITION BY FLOOR(UNIX_TIMESTAMP(m.bar_time) / :intervalSec) ORDER BY m.bar_time DESC) AS rn_last
-  FROM minute_price m
-  WHERE m.stock_id = :stockId
-    AND m.bar_time >= :from
-    AND m.bar_time <  :to
-) t
-GROUP BY bucket
-ORDER BY bucket;
-```
-
-### 5. 수정주가와 총수익 지수 (Python)
+### 1. 수정주가와 총수익 지수 (Python)
 
 ```python
 import pandas as pd
@@ -269,20 +179,9 @@ def build_adjusted(prices: pd.DataFrame, events: pd.DataFrame, dividends: pd.Dat
     return df
 ```
 
-### 6. 고정 값 목록 (enum)
+### 2. 고정 값 목록 (enum)
 
-DB의 CHECK 제약이 기준이고, Kotlin과 Python enum은 같은 값을 씁니다.
-
-```sql
--- Flyway 마이그레이션
-CREATE TABLE stock (
-  id         INT AUTO_INCREMENT PRIMARY KEY,
-  stock_code CHAR(6)     NOT NULL,
-  market     VARCHAR(20) NOT NULL,
-  -- ...
-  CONSTRAINT chk_stock_market CHECK (market IN ('KOSPI', 'KOSDAQ'))
-);
-```
+DB의 CHECK 제약(Flyway 마이그레이션)이 기준이고, Kotlin과 Python enum은 같은 값을 씁니다.
 
 ```kotlin
 // Spring (Kotlin)
@@ -305,7 +204,7 @@ class Market(StrEnum):
     KOSDAQ = "KOSDAQ"
 ```
 
-### 7. 출처별 어댑터와 장애 전환 (Python)
+### 3. 출처별 어댑터와 장애 전환 (Python)
 
 ```python
 from dataclasses import dataclass
@@ -344,7 +243,7 @@ class SourceRouter:
         raise RuntimeError(f"모든 출처 실패 ({trade_date}): {errors}")
 ```
 
-### 8. Redis 작업 큐 (Streams, Python)
+### 4. Redis 작업 큐 (Streams, Python)
 
 List(`LPUSH`/`BRPOP`)는 처리 중 워커가 죽으면 작업이 사라지므로, ack가 있는 Streams를 씁니다.
 
@@ -388,7 +287,7 @@ while True:
 
 Redis 설정: 큐 유실을 막기 위해 `appendonly yes`, `appendfsync everysec`, `maxmemory-policy noeviction`.
 
-### 9. JPA 조회 규칙 (N+1 방지)
+### 5. JPA 조회 규칙 (N+1 방지)
 
 ```properties
 # application.properties: LAZY 접근을 IN 쿼리로 묶어 N+1을 완화
