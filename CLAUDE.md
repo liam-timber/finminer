@@ -1,0 +1,70 @@
+# finminer
+
+KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 개인용 퀀트 리서치·데이터 플랫폼.
+1차 목표는 종목 정보 서비스, 확장 목표는 퀀트·백테스트. 상세는 [README.md](README.md), 스키마 설계는 [docs/erd/erd.dbml](docs/erd/erd.dbml).
+
+## 작업 방식
+
+- 답변은 한국어로 한다.
+- 일반 개발자가 아니라 **금융·퀀트·데이터 수집 전문가** 관점으로 판단한다. 데이터 정확성(생존자 편향, 미래참조 편향, 수정주가, 공시 시점)을 개발 편의보다 먼저 본다. 사용자 결정이 이 관점에서 위험하면 근거와 함께 말한다.
+- 코드 작성, 커밋, push는 사용자가 요청할 때만 한다.
+- 확인하지 못한 외부 사실(API 호출 한도, 약관, 라이브러리 최신 동작)은 단정하지 말고 "확인 필요"로 표시한다.
+
+## 구성
+
+| 영역 | 기술 | 위치 |
+|---|---|---|
+| API 서버 | Kotlin 2.3, Spring Boot 4.1, JPA, Flyway | `src/` |
+| 수집기 (예정) | Python 3.11+ | `collector/` |
+| 분석·백테스트 (예정) | Python | `research/` |
+| DB | MySQL 8.4 (Docker Compose) | `compose.yaml` |
+| 큐·캐시 (예정) | Redis | `compose.yaml`에 추가 예정 |
+| 웹 백오피스 / 앱 (예정) | React + TS / React Native (Expo 검토) | — |
+
+- 수집기는 Python으로 확정. Kotlin으로 옮기자고 다시 제안하지 않는다.
+- Kafka는 선택 사항. Redis 작업 큐로 시작한다.
+
+## 명령어
+
+```bash
+./gradlew build -x test   # 컴파일 + jar (Docker 불필요)
+./gradlew build           # 테스트 포함. contextLoads가 DB에 접속하므로 Docker 필요
+./gradlew bootRun         # 실행. spring-boot-docker-compose가 MySQL 컨테이너를 자동으로 띄움
+```
+
+- JDK: Amazon Corretto **21.0.13.1 이상** (보안 패치 요구사항). `JAVA_HOME`은 `~/.zshrc`에서 21로 고정됨.
+- 비밀 값은 `.env` (git 제외). 새 키를 쓰면 `.env.example`에 이름만 추가한다.
+
+## 데이터베이스 규칙
+
+- 스키마의 기준은 **Flyway 하나** (`src/main/resources/db/migration/`, `V{번호}__{설명}.sql`).
+  - **이미 적용된 마이그레이션 파일은 절대 수정하지 않는다.** 변경은 새 버전 파일로.
+  - ERD(`docs/erd/erd.dbml`)를 먼저 고치고 같은 변경을 마이그레이션으로 옮긴다.
+- JPA는 `ddl-auto=validate`. 엔티티와 테이블이 다르면 앱이 뜨지 않는다.
+- Python 수집기는 테이블을 읽고 쓰기만 한다. ORM의 테이블 자동 생성 금지.
+- 고정 값 목록은 MySQL `ENUM` 금지 → `VARCHAR` + `CHECK` 제약 + 코드 enum. DB의 CHECK 제약이 기준이고 Kotlin·Python enum 값을 거기에 맞춘다.
+- 수집 데이터에는 soft delete(`deleted_at`)를 쓰지 않는다. 상태는 컬럼(`delisted_date` 등)으로 표현.
+- 모든 저장은 멱등 upsert (재수집해도 중복 없음).
+- 대용량 시계열(`daily_*`, `minute_price`, `financial_item`)은 물리 FK 없이 인덱스만. 기준 테이블은 FK 사용.
+
+## 데이터 설계 원칙
+
+- **원천과 파생 분리:** 원천(원주가, DART 원본, 공시, 이벤트)은 받은 그대로. 파생(수정주가, 총수익 지수, 표준화 재무)은 원천에서 다시 계산 가능해야 한다.
+- **Point-in-time:** 공시마다 `available_date`(공시 다음 거래일). 정정공시는 덮어쓰지 않고 버전으로 쌓는다. 서비스는 `is_latest`, 백테스트는 `available_date <= 기준일`.
+- **생존자 편향 방지:** 상장폐지 종목도 백필에 포함하고 삭제하지 않는다.
+- **회사와 종목 분리:** 재무는 `company`, 시세·배당은 `stock` (보통주·우선주).
+- **시세:** 일봉 정답은 `daily_price`. 분봉은 1분봉만 저장하고 상위 주기는 1분봉에서 계산. 틱은 DB에 넣지 않는다.
+- **Redis vs MySQL:** 잃어도 다시 만들 수 있는 값(현재가, 당일 봉, 토큰, 큐)은 Redis. 확정 데이터와 다시 구할 수 없는 이벤트(VI)는 MySQL.
+- **출처:** 데이터마다 주 출처 하나로 한 시계열을 채우고, 보조 출처는 실패 시에만. 모든 행에 `source` 기록.
+
+## Kotlin / JPA 규칙
+
+- `@Enumerated(EnumType.STRING)`만 사용. `ORDINAL` 금지.
+- 연관관계는 전부 `LAZY`. 기본은 N 쪽 `@ManyToOne` 단방향, `@OneToMany`는 꼭 필요할 때만.
+- N:M은 `@ManyToMany` 대신 연결 엔티티(`@ManyToOne` 두 개 + unique 제약).
+- 목록 조회에서 연관 데이터를 쓰면 fetch join 또는 DTO 조회. 응답은 엔티티가 아니라 DTO (`open-in-view=false`).
+
+## 외부 데이터·약관
+
+- 증권사 Open API 시세는 본인 사용 전제. 다른 사용자에게 제공(재배포)하는 기능을 만들 때는 약관 문제를 먼저 짚는다.
+- `tr_cd/`는 증권사 API 명세 자료. 저장소를 공개로 바꾸기 전에 제외해야 한다.
