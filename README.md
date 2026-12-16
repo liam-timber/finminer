@@ -6,25 +6,6 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 - **확장 목표:** 퀀트 분석과 백테스트 (팩터 계산, 전략 검증)
 - 처음부터 백테스트에 쓸 수 있는 정확도(수정주가, point-in-time, 생존자 편향 방지)를 기준으로 데이터를 쌓습니다.
 
-## 요구사항
-
-| # | 기능 | 내용 | 상태 |
-|---|---|---|---|
-| 1 | 무역 수출입 데이터 수집 | 무역 수출입 통계 수집 (**최우선**, 출처 확정 필요) | 미착수 |
-| 2 | 종목 데이터 수집 | KOSPI, KOSDAQ 전 종목 (상장폐지 종목 포함) 시세 수집 | 미착수 |
-| 3 | 공시 수집 | DART 공시 수집, 공시 종류별 후속 수집(재무·배당·기업 이벤트) 연결 | 미착수 |
-| 4 | 재무 수집 | DART 재무제표 (2015년~), 정정공시 버전 보관 | 미착수 |
-| 5 | 배당 정보 | 배당금, 시가배당률, 기준일, 배당락일, 지급일 | 미착수 |
-| 6 | 기업 이벤트 | 액면분할·병합, 유무상증자(권리락), 감자, 합병 → 수정주가 계산 | 미착수 |
-| 7 | 검색 | 종목 검색 (한글 부분 검색) | 미착수 |
-| 8 | 차트 | 일봉(수정주가), 분봉(1·5·10·15·60·120분), 지수 | 미착수 |
-| 9 | 사용자 웹 | 종목 정보·차트·관심종목 화면 (`web/`) | 미착수 |
-| 10 | 실시간 | 현재가, 장중 분봉, VI 발동 이력 (VI는 일별 데이터에 남지 않으므로 먼저 수집 시작) | 미착수 |
-| 11 | 수급 | 투자자별 매매동향, 프로그램매매 | 미착수 |
-| 12 | 백오피스 (별도 저장소) | 수집 현황·실패 재수집, 계정 매핑 관리, 데이터 품질 검증 | 미착수 |
-| 13 | 뉴스 수집 | 네이버 뉴스 (제목·링크 중심) | 미착수 |
-| 14 | 퀀트 | 표준화 재무(PIT), 팩터 계산, 백테스트 | 미착수 |
-
 ## 데이터 출처
 
 한 곳에 고정하지 않고 **데이터마다 가장 효율적인 출처를 주 출처로 정하고, 장애나 호출 제한에 대비해 보조 출처를 둡니다.**
@@ -59,65 +40,72 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 ## 아키텍처
 
 ```mermaid
-flowchart LR
-  subgraph SRC["외부 데이터"]
-    KRX["KRX"]
-    DART["DART"]
-    REST["증권사 REST<br/>한투 · LS"]
-    WS["증권사 WebSocket<br/>실시간 체결 · VI"]
+%%{init: {"theme": "base", "themeVariables": {"fontSize": "14px", "lineColor": "#64748b", "clusterBkg": "#f8fafc", "clusterBorder": "#cbd5e1", "titleColor": "#0f172a", "edgeLabelBackground": "#ffffff"}}}%%
+flowchart TB
+  subgraph SRC["① 외부 데이터"]
+    direction LR
+    KRX["KRX<br/>종목 · 일봉"]
+    DART["DART<br/>공시 · 재무 · 배당"]
+    BRK["증권사 Open API<br/>한투 · LS"]
+    TRD["무역 통계<br/>출처 확정 예정"]
   end
 
-  subgraph COL["collector/ · Python"]
-    SCH["스케줄러"]
-    Q[["Redis Streams<br/>작업 큐"]]
-    W["워커<br/>출처별 어댑터 · 호출 제한"]
-    RT["실시간 구독 관리"]
+  subgraph COL["② 수집 · collector/ · Python"]
+    direction LR
+    SCH["스케줄러"] --> Q[["Redis Streams<br/>작업 큐"]] --> W["워커<br/>출처별 어댑터 · 호출 제한"]
+    RT["실시간 구독<br/>체결 · VI"]
   end
 
-  subgraph STORE["저장"]
+  subgraph STORE["③ 저장"]
+    direction LR
     DB[("MySQL<br/>확정 데이터")]
     RC[("Redis<br/>현재가 · 당일 봉 · 토큰")]
   end
 
-  subgraph API["api/ · Spring Boot"]
-    FW["Flyway<br/>스키마 관리"]
+  subgraph API["④ 제공 · api/ · Spring Boot"]
+    direction LR
     SVC["서비스 API<br/>/api/**"]
     ADM["관리 API<br/>/admin/**"]
-    PUSH["실시간 전달<br/>WebSocket · SSE"]
+    PUSH["실시간 전달<br/>SSE · WebSocket"]
   end
 
-  WEB["사용자 웹<br/>web/"]
-  BO["백오피스<br/>별도 저장소"]
-  RES["research/<br/>분석 · 백테스트"]
+  subgraph USE["⑤ 사용"]
+    direction LR
+    WEB["사용자 웹<br/>web/"]
+    BO["백오피스<br/>별도 저장소"]
+    RES["분석 · 백테스트<br/>research/"]
+  end
 
-  SCH --> Q --> W
-  KRX --> W
-  DART --> W
-  REST --> W
-  W -->|upsert| DB
-  WS --> RT
-  RT --> RC
-  RT -->|"1분봉 · VI 이벤트"| DB
-  FW -.->|테이블 생성·변경| DB
-  DB --> SVC
-  DB --> ADM
-  RC --> PUSH
-  SVC --> WEB
-  PUSH --> WEB
-  ADM --> BO
-  DB -.->|읽기 전용| RES
+  SRC ==>|"REST · WebSocket"| COL
+  COL ==>|"멱등 upsert"| STORE
+  STORE ==> API
+  API ==> USE
+  DB -.->|"읽기 전용"| RES
+
+  classDef src   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+  classDef col   fill:#ecfdf5,stroke:#10b981,color:#064e3b
+  classDef store fill:#fffbeb,stroke:#f59e0b,color:#451a03
+  classDef api   fill:#eff6ff,stroke:#3b82f6,color:#172554
+  classDef use   fill:#fdf2f8,stroke:#ec4899,color:#500724
+  class KRX,DART,BRK,TRD src
+  class SCH,Q,W,RT col
+  class DB,RC store
+  class SVC,ADM,PUSH api
+  class WEB,BO,RES use
 ```
 
-- **실선:** 데이터 흐름 / **점선:** 스키마 관리, 읽기 전용 접근
-- 테이블 구조는 `api/`의 Flyway만 바꿉니다. 수집기와 분석 코드는 데이터를 읽고 쓰기만 합니다.
+위에서 아래로 데이터가 흐릅니다. **수집 → 저장 → 제공**의 세 층이 서로 직접 의존하지 않고 DB와 Redis를 통해서만 만납니다.
 
-| 구성 요소 | 역할 |
-|---|---|
-| Python 수집기 | 출처별 어댑터, 스케줄러, 작업 큐 워커, 실시간 구독 관리 |
-| Redis | 작업 큐, 호출 제한, API 토큰, 현재가·호가·당일 봉 (잃어도 다시 만들 수 있는 값) |
-| MySQL | 확정된 데이터의 영구 저장 (시세, 재무, 공시, 이벤트) |
-| Spring Boot (`api/`) | 서비스 API (사용자 웹), 관리 API (백오피스), 실시간 전달 |
-| Kafka (선택) | 공시 → 재무·배당·이벤트 수집 같은 도메인 이벤트 파이프라인. Redis로 시작하고 필요할 때 도입 |
+| 층 | 구성 요소 | 역할 |
+|---|---|---|
+| ② 수집 | Python 수집기 | 출처별 어댑터, 스케줄러, 작업 큐 워커, 실시간 구독 관리 |
+| ③ 저장 | MySQL | 확정 데이터의 영구 저장 (시세, 재무, 공시, 이벤트, VI) |
+| ③ 저장 | Redis | 작업 큐, 호출 제한, API 토큰, 현재가·당일 봉 (잃어도 다시 만들 수 있는 값) |
+| ④ 제공 | Spring Boot (`api/`) | 서비스 API (사용자 웹), 관리 API (백오피스), 실시간 전달 |
+| 선택 | Kafka | 공시 → 재무·배당·이벤트 후속 수집 같은 이벤트 파이프라인. Redis로 시작하고 필요할 때 도입 |
+
+- 테이블 구조는 `api/`의 **Flyway만** 바꿉니다. 수집기와 분석 코드는 데이터를 읽고 쓰기만 합니다.
+- `research/`는 API를 거치지 않고 MySQL을 읽기 전용으로 직접 읽습니다 (대량 시계열 조회).
 
 ## 데이터 설계 원칙
 
@@ -165,19 +153,6 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | **1분봉만 저장** | 상위 주기 봉은 1분봉에서 정확히 계산 가능. 중복 저장과 불일치 방지 |
 | MySQL `ENUM` 대신 **VARCHAR + CHECK** | 값 추가·순서 변경 시 대형 테이블 재작성 방지 |
 | **개인 사용으로 시작** | 증권사 API 시세 재배포 제약. 공개 시 라이선스 데이터로 교체 |
-
-## 용어
-
-| 용어 | 뜻 |
-|---|---|
-| 원주가 / 수정주가 | 실제 거래된 가격 / 분할·증자 등을 반영해 과거 가격을 현재 기준으로 맞춘 가격 |
-| 권리락 | 증자로 새 주식을 받을 권리가 없어지는 날. 거래소가 기준가를 낮춰 조정함 |
-| 배당락 | 배당을 받을 권리가 없어지는 날 (배당 기준일 직전 거래일). 국내 현금배당은 기준가를 조정하지 않음 → 수정주가가 아니라 총수익 지수로 반영 |
-| Point-in-time (PIT) | 특정 시점에 실제로 알 수 있었던 데이터만 쓰는 것 |
-| 생존자 편향 | 살아남은 종목만으로 분석해 결과가 실제보다 좋게 나오는 왜곡 |
-| VI (변동성 완화장치) | 가격이 급변할 때 2분간 단일가 매매로 전환하는 제도 |
-| 백필 | 과거 데이터를 한꺼번에 채워 넣는 작업 |
-| 멱등성 | 같은 작업을 여러 번 실행해도 결과가 같은 성질 (재수집해도 중복 없음) |
 
 ## 개발 환경 준비
 
