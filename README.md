@@ -40,72 +40,48 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 ## 아키텍처
 
 ```mermaid
-%%{init: {"theme": "base", "themeVariables": {"fontSize": "14px", "lineColor": "#64748b", "clusterBkg": "#f8fafc", "clusterBorder": "#cbd5e1", "titleColor": "#0f172a", "edgeLabelBackground": "#ffffff"}}}%%
+%%{init: {"theme": "base", "themeVariables": {"fontSize": "14px", "clusterBkg": "#f8fafc", "clusterBorder": "#cbd5e1", "titleColor": "#0f172a", "primaryColor": "#ffffff", "primaryBorderColor": "#94a3b8", "primaryTextColor": "#0f172a"}}}%%
 flowchart TB
-  subgraph SRC["① 외부 데이터"]
+  subgraph USE["사용"]
     direction LR
-    KRX["KRX<br/>종목 · 일봉"]
-    DART["DART<br/>공시 · 재무 · 배당"]
-    BRK["증권사 Open API<br/>한투 · LS"]
-    TRD["무역 통계<br/>출처 확정 예정"]
+    WEB["사용자 웹"] ~~~ BO["백오피스"] ~~~ RES["분석 · 백테스트"]
   end
 
-  subgraph COL["② 수집 · collector/ · Python"]
+  subgraph API["제공 · Spring Boot"]
     direction LR
-    SCH["스케줄러"] --> Q[["Redis Streams<br/>작업 큐"]] --> W["워커<br/>출처별 어댑터 · 호출 제한"]
-    RT["실시간 구독<br/>체결 · VI"]
+    SVC["서비스 API"] ~~~ ADM["관리 API"] ~~~ PUSH["실시간 전달"]
   end
 
-  subgraph STORE["③ 저장"]
+  subgraph STORE["저장"]
     direction LR
-    DB[("MySQL<br/>확정 데이터")]
-    RC[("Redis<br/>현재가 · 당일 봉 · 토큰")]
+    DB[("MySQL")] ~~~ RC[("Redis")]
   end
 
-  subgraph API["④ 제공 · api/ · Spring Boot"]
+  subgraph COL["수집 · Python"]
     direction LR
-    SVC["서비스 API<br/>/api/**"]
-    ADM["관리 API<br/>/admin/**"]
-    PUSH["실시간 전달<br/>SSE · WebSocket"]
+    SCH["스케줄러"] ~~~ W["작업 큐 워커"] ~~~ RT["실시간 구독"]
   end
 
-  subgraph USE["⑤ 사용"]
+  subgraph SRC["외부 데이터"]
     direction LR
-    WEB["사용자 웹<br/>web/"]
-    BO["백오피스<br/>별도 저장소"]
-    RES["분석 · 백테스트<br/>research/"]
+    KRX["KRX"] ~~~ DART["DART"] ~~~ BRK["증권사 Open API"] ~~~ TRD["무역 통계"]
   end
 
-  SRC ==>|"REST · WebSocket"| COL
-  COL ==>|"멱등 upsert"| STORE
-  STORE ==> API
-  API ==> USE
-  DB -.->|"읽기 전용"| RES
-
-  classDef src   fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
-  classDef col   fill:#ecfdf5,stroke:#10b981,color:#064e3b
-  classDef store fill:#fffbeb,stroke:#f59e0b,color:#451a03
-  classDef api   fill:#eff6ff,stroke:#3b82f6,color:#172554
-  classDef use   fill:#fdf2f8,stroke:#ec4899,color:#500724
-  class KRX,DART,BRK,TRD src
-  class SCH,Q,W,RT col
-  class DB,RC store
-  class SVC,ADM,PUSH api
-  class WEB,BO,RES use
+  USE ~~~ API ~~~ STORE ~~~ COL ~~~ SRC
 ```
 
-위에서 아래로 데이터가 흐릅니다. **수집 → 저장 → 제공**의 세 층이 서로 직접 의존하지 않고 DB와 Redis를 통해서만 만납니다.
-
-| 층 | 구성 요소 | 역할 |
+| 층 | 위치 | 역할 |
 |---|---|---|
-| ② 수집 | Python 수집기 | 출처별 어댑터, 스케줄러, 작업 큐 워커, 실시간 구독 관리 |
-| ③ 저장 | MySQL | 확정 데이터의 영구 저장 (시세, 재무, 공시, 이벤트, VI) |
-| ③ 저장 | Redis | 작업 큐, 호출 제한, API 토큰, 현재가·당일 봉 (잃어도 다시 만들 수 있는 값) |
-| ④ 제공 | Spring Boot (`api/`) | 서비스 API (사용자 웹), 관리 API (백오피스), 실시간 전달 |
-| 선택 | Kafka | 공시 → 재무·배당·이벤트 후속 수집 같은 이벤트 파이프라인. Redis로 시작하고 필요할 때 도입 |
+| 사용 | `web/`, 별도 저장소, `research/` | 종목 정보 화면, 수집 관리, 분석·백테스트 |
+| 제공 | `api/` | 서비스 API, 관리 API, 실시간 전달 (SSE · WebSocket) |
+| 저장 | `compose.yaml` | MySQL: 확정 데이터 / Redis: 작업 큐, 호출 제한, 토큰, 현재가·당일 봉 |
+| 수집 | `collector/` | 출처별 어댑터, 스케줄러, 작업 큐 워커, 실시간 구독 관리 |
+| 외부 데이터 | | KRX, DART, 증권사 Open API (한투 · LS), 무역 통계 (출처 확정 예정) |
 
+- 수집과 제공은 서로 직접 호출하지 않고 **저장(MySQL · Redis)을 통해서만** 만납니다.
 - 테이블 구조는 `api/`의 **Flyway만** 바꿉니다. 수집기와 분석 코드는 데이터를 읽고 쓰기만 합니다.
-- `research/`는 API를 거치지 않고 MySQL을 읽기 전용으로 직접 읽습니다 (대량 시계열 조회).
+- `research/`는 MySQL을 읽기 전용으로 직접 읽습니다 (대량 시계열 조회).
+- Kafka는 선택 사항입니다. Redis 작업 큐로 시작하고 필요할 때 도입합니다.
 
 ## 데이터 설계 원칙
 
