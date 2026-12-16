@@ -10,7 +10,7 @@ description: 코드·스키마·데이터 설계를 CLAUDE.md 규칙과 금융 �
 ## 점검 항목
 1. **CLAUDE.md 규칙 위반**
    - MySQL `ENUM` 사용, `@Enumerated(ORDINAL)`, `EAGER` 연관관계, `@ManyToMany`
-   - 이미 커밋된 Flyway 파일의 변경 (`git log -p -- src/main/resources/db/migration/`)
+   - 이미 커밋된 Flyway 파일의 변경 (`git log -p -- api/src/main/resources/db/migration/`)
    - Python 쪽 테이블 자동 생성 코드
 2. **세 곳의 일치 여부:** ERD(`docs/erd/erd.dbml`) ↔ Flyway SQL ↔ JPA 엔티티 ↔ Python enum
 3. **데이터 정확성 위험**

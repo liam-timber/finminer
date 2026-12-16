@@ -7,7 +7,7 @@ description: ERD(docs/erd/erd.dbml)에서 지정한 테이블을 MySQL DDL로 �
 
 ## 절차
 1. 대상 테이블을 확인한다. 지정이 없으면 묻는다 (로드맵 단계별로 나눠 만드는 것이 원칙).
-2. 다음 버전 번호를 정한다: `src/main/resources/db/migration/`의 가장 큰 `V{n}` + 1. **기존 파일은 절대 수정하지 않는다.**
+2. 다음 버전 번호를 정한다: `api/src/main/resources/db/migration/`의 가장 큰 `V{n}` + 1. **기존 파일은 절대 수정하지 않는다.**
 3. DBML을 MySQL DDL로 옮긴다. 변환 규칙:
    - DBML `Enum` 타입 → `VARCHAR(n)` + `CONSTRAINT chk_<table>_<col> CHECK (col IN (...))`. MySQL `ENUM` 금지.
    - `boolean` → `TINYINT(1)` (또는 `BOOLEAN`), `datetime` → `DATETIME`, `json` → `JSON`
@@ -16,7 +16,7 @@ description: ERD(docs/erd/erd.dbml)에서 지정한 테이블을 MySQL DDL로 �
    - 테이블 옵션: `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`
    - 참조 순서: 참조되는 테이블을 먼저 만든다.
 4. 파일명 `V{n}__{영문_설명}.sql` (밑줄 두 개).
-5. 검증: Docker가 켜져 있으면 `./gradlew bootRun`으로 Flyway 적용을 확인하고, 아니면 검증하지 못했다고 보고한다.
+5. 검증: Docker가 켜져 있으면 `cd api && ./gradlew bootRun`으로 Flyway 적용을 확인하고, 아니면 검증하지 못했다고 보고한다.
 6. 엔티티가 이미 있으면 `ddl-auto=validate`와 맞는지 확인할 항목을 알려준다.
 
 ## 참고
