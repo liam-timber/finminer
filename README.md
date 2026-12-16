@@ -204,16 +204,6 @@ chmod +x gradlew   # 처음 한 번 (실행 권한이 없을 때)
 - 고정된 값 목록(시장, 보고서 종류 등)은 MySQL `ENUM` 대신 **`VARCHAR` + `CHECK` 제약 + 코드 enum**으로 관리합니다. JPA는 `@Enumerated(EnumType.STRING)`만 씁니다.
 - 수집 데이터는 soft delete(`deleted_at`)를 쓰지 않습니다. 상장폐지 같은 변화는 상태 컬럼(`delisted_date`)으로 표현합니다.
 
-## Docker 명령어
-
-| 명령 | 동작 | 데이터 |
-|---|---|---|
-| `docker compose up -d` | DB 시작 | 유지 |
-| `docker compose stop` | DB 정지 | 유지 |
-| `docker compose down` | 컨테이너 삭제 | 유지 |
-| `docker compose down -v` | 컨테이너와 볼륨 삭제 | **전부 삭제** |
-| `docker compose logs -f mysql` | DB 로그 보기 | — |
-
 ## 프로젝트 구조
 
 ```
