@@ -46,12 +46,13 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 | 외부 데이터 | | KRX, DART, 증권사 Open API (한투 · LS), 무역 통계 (출처 확정 예정) |
 | 수집 | `collector/` | 출처별 어댑터, 스케줄러, 작업 큐 워커, 실시간 구독 관리 |
 | 저장 | `compose.yaml` | MySQL: 확정 데이터 / Redis: 작업 큐, 호출 제한, 토큰, 현재가·당일 봉 |
-| 제공 | `api/` | 서비스 API, 관리 API, 실시간 전달 (SSE · WebSocket) |
-| 사용 | `web/`, 별도 저장소, `research/` | 종목 정보 화면, 수집 관리, 분석·백테스트 |
+| 제공 | `api/` | 서비스 API, 관리 API, 실시간 전달 (SSE · WebSocket), MCP 서버 (예정) |
+| 사용 | `web/`, 별도 저장소, `research/`, `agent/` | 종목 정보 화면, 수집 관리, 분석·백테스트, AI 에이전트 (예정) |
 
 - 수집과 제공은 서로 직접 호출하지 않고 **저장(MySQL · Redis)을 통해서만** 만납니다.
 - 테이블 구조는 `api/`의 **Flyway만** 바꿉니다. 수집기와 분석 코드는 데이터를 읽고 쓰기만 합니다.
 - `research/`는 MySQL을 읽기 전용으로 직접 읽습니다 (대량 시계열 조회).
+- 점선 상자(MCP 서버, AI 에이전트)는 예정입니다. LLM은 MCP로 정해진 조회 도구만 불러 데이터를 읽습니다.
 - Kafka는 선택 사항입니다. Redis 작업 큐로 시작하고 필요할 때 도입합니다.
 
 ## 데이터 설계 원칙
@@ -86,6 +87,7 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | 사용자 웹 | 미정 (`web/`) | 예정 |
 | 백오피스 | React + TypeScript (Vite), 별도 저장소 | 예정 |
 | 차트 | TradingView Lightweight Charts | 예정 |
+| LLM · 에이전트 | MCP 서버 (데이터 조회 도구), A2A (다중 에이전트, 선택) | 예정 |
 
 ## 주요 결정
 
@@ -99,6 +101,8 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | **원주가만 저장, 수정주가는 계산** | 출처마다 수정 기준이 달라 원천을 오염시키지 않기 위해 |
 | **1분봉만 저장** | 상위 주기 봉은 1분봉에서 정확히 계산 가능. 중복 저장과 불일치 방지 |
 | MySQL `ENUM` 대신 **VARCHAR + CHECK** | 값 추가·순서 변경 시 대형 테이블 재작성 방지 |
+| **LLM은 MCP 도구로만 데이터 접근** | 테이블 직접 SQL은 숫자 오류·미래참조 위험. 정해진 조회 도구만 열고, 답변의 숫자는 도구 결과에서만 가져오며 기준일·출처를 함께 표시 |
+| **MCP 먼저, A2A는 나중** | 챗봇이 데이터를 불러오는 데는 MCP로 충분. A2A는 에이전트가 여러 개로 늘어날 때 도입 |
 | **개인 사용으로 시작** | 증권사 API 시세 재배포 제약. 공개 시 라이선스 데이터로 교체 |
 
 ## 개발 환경 준비
@@ -176,6 +180,7 @@ finminer/
 ├── collector/                       # 수집기 (Python) — 예정
 ├── research/                        # 분석·백테스트 (Python) — 예정
 ├── web/                             # 사용자 웹 — 예정
+├── agent/                           # LLM 에이전트 (Python) — 예정, MCP 서버는 api/에 둠
 ├── docs/erd/                        # ERD (DBML, dbdiagram 레이아웃)
 ├── tr_cd/                           # 증권사 API 명세 자료 (TR 문서)
 ├── compose.yaml                     # MySQL (+ Redis 예정), 모든 모듈 공용
