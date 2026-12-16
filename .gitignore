@@ -41,3 +41,6 @@ out/
 
 ### Secrets ###
 .env
+
+### Claude Code ###
+.claude/issue-drafts/
