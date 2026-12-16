@@ -39,44 +39,15 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 
 ## 아키텍처
 
-```mermaid
-%%{init: {"theme": "base", "themeVariables": {"fontSize": "14px", "clusterBkg": "#f8fafc", "clusterBorder": "#cbd5e1", "titleColor": "#0f172a", "primaryColor": "#ffffff", "primaryBorderColor": "#94a3b8", "primaryTextColor": "#0f172a"}}}%%
-flowchart TB
-  subgraph USE["사용"]
-    direction LR
-    WEB["사용자 웹"] ~~~ BO["백오피스"] ~~~ RES["분석 · 백테스트"]
-  end
-
-  subgraph API["제공 · Spring Boot"]
-    direction LR
-    SVC["서비스 API"] ~~~ ADM["관리 API"] ~~~ PUSH["실시간 전달"]
-  end
-
-  subgraph STORE["저장"]
-    direction LR
-    DB[("MySQL")] ~~~ RC[("Redis")]
-  end
-
-  subgraph COL["수집 · Python"]
-    direction LR
-    SCH["스케줄러"] ~~~ W["작업 큐 워커"] ~~~ RT["실시간 구독"]
-  end
-
-  subgraph SRC["외부 데이터"]
-    direction LR
-    KRX["KRX"] ~~~ DART["DART"] ~~~ BRK["증권사 Open API"] ~~~ TRD["무역 통계"]
-  end
-
-  USE ~~~ API ~~~ STORE ~~~ COL ~~~ SRC
-```
+<p align="center"><img src="docs/images/architecture.svg" alt="finminer 아키텍처: 외부 데이터 → 수집 → 저장 → 제공 → 사용" width="100%"></p>
 
 | 층 | 위치 | 역할 |
 |---|---|---|
-| 사용 | `web/`, 별도 저장소, `research/` | 종목 정보 화면, 수집 관리, 분석·백테스트 |
-| 제공 | `api/` | 서비스 API, 관리 API, 실시간 전달 (SSE · WebSocket) |
-| 저장 | `compose.yaml` | MySQL: 확정 데이터 / Redis: 작업 큐, 호출 제한, 토큰, 현재가·당일 봉 |
-| 수집 | `collector/` | 출처별 어댑터, 스케줄러, 작업 큐 워커, 실시간 구독 관리 |
 | 외부 데이터 | | KRX, DART, 증권사 Open API (한투 · LS), 무역 통계 (출처 확정 예정) |
+| 수집 | `collector/` | 출처별 어댑터, 스케줄러, 작업 큐 워커, 실시간 구독 관리 |
+| 저장 | `compose.yaml` | MySQL: 확정 데이터 / Redis: 작업 큐, 호출 제한, 토큰, 현재가·당일 봉 |
+| 제공 | `api/` | 서비스 API, 관리 API, 실시간 전달 (SSE · WebSocket) |
+| 사용 | `web/`, 별도 저장소, `research/` | 종목 정보 화면, 수집 관리, 분석·백테스트 |
 
 - 수집과 제공은 서로 직접 호출하지 않고 **저장(MySQL · Redis)을 통해서만** 만납니다.
 - 테이블 구조는 `api/`의 **Flyway만** 바꿉니다. 수집기와 분석 코드는 데이터를 읽고 쓰기만 합니다.
