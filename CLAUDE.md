@@ -10,6 +10,18 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
 - 코드 작성, 커밋, push는 사용자가 요청할 때만 한다.
 - 확인하지 못한 외부 사실(API 호출 한도, 약관, 라이브러리 최신 동작)은 단정하지 말고 "확인 필요"로 표시한다.
 
+## Git 작업 규칙
+
+- 원격 저장소: `github.com/liam-timber/finminer`. 이슈와 PR은 `gh` CLI로 다룬다.
+- `main`에 직접 커밋하지 않는다. **이슈를 먼저 만들고, 이슈별 브랜치에서 작업한다.**
+- 브랜치 이름: `<type>/liam/#<이슈번호>`
+  - 예: 새 기능 `feat/liam/#1`, 버그 `fix/liam/#4`, 설정·구조 정리 `chore/liam/#3`, 문서 `docs/liam/#5`
+  - 셸에서는 `#` 때문에 따옴표로 감싼다: `git switch -c 'feat/liam/#1'`
+- 커밋 메시지: Conventional Commits + 끝에 이슈 번호
+  - type: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `ci`, `data`(수집·스키마)
+  - 예: `feat: 일봉 수집기 추가 (#1)`
+- `main`에는 PR로 합친다. 이슈가 끝났을 때만 PR 본문에 `closes #번호`를 넣고, 진행 중이면 `#번호`로 연결만 한다.
+
 ## 구성
 
 | 영역 | 기술 | 위치 |
