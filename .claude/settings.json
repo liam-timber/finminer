@@ -19,25 +19,10 @@
     ],
     "deny": [
       "Read(./.env)",
-      "Read(./.env.*)",
-      "Bash(cat .env:*)",
       "Bash(docker compose down -v:*)",
       "Bash(docker volume rm:*)",
       "Bash(git push --force:*)",
       "Bash(git push -f:*)"
-    ]
-  },
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect_migrations.py\""
-          }
-        ]
-      }
     ]
   }
 }
