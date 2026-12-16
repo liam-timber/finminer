@@ -11,8 +11,8 @@ disable-model-invocation: true
 ## 1. 사전 점검 (지금 가능한 부분)
 1. 작업 트리가 깨끗한지: `git status` (커밋 안 된 변경이 있으면 멈추고 알린다)
 2. JDK 버전: `java -version` → Corretto **21.0.13.1 이상**인지 (보안 패치 요구사항)
-3. 빌드와 테스트: `./gradlew clean build` (테스트는 DB가 필요하므로 Docker Desktop 실행 상태여야 함)
-4. 마이그레이션 점검: `src/main/resources/db/migration/`에서 이번 배포에 새로 포함되는 파일 목록과 내용 요약
+3. 빌드와 테스트: `cd api && ./gradlew clean build` (테스트는 DB가 필요하므로 Docker Desktop 실행 상태여야 함)
+4. 마이그레이션 점검: `api/src/main/resources/db/migration/`에서 이번 배포에 새로 포함되는 파일 목록과 내용 요약
 5. 결과를 표로 보고하고, 하나라도 실패하면 멈춘다.
 
 ## 2. 배포 실행 (TODO)

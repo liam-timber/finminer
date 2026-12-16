@@ -26,19 +26,23 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
 
 | 영역 | 기술 | 위치 |
 |---|---|---|
-| API 서버 | Kotlin 2.3, Spring Boot 4.1, JPA, Flyway | `src/` |
+| API 서버 | Kotlin 2.3, Spring Boot 4.1, JPA, Flyway | `api/` |
 | 수집기 (예정) | Python 3.11+ | `collector/` |
 | 분석·백테스트 (예정) | Python | `research/` |
 | DB | MySQL 8.4 (Docker Compose) | `compose.yaml` |
 | 큐·캐시 (예정) | Redis | `compose.yaml`에 추가 예정 |
-| 웹 백오피스 / 앱 (예정) | React + TS / React Native (Expo 검토) | — |
+| 사용자 웹 (예정) | 미정 | `web/` |
+| 백오피스 (예정) | React + TS | **별도 저장소**. 관리 API는 이 저장소의 `api/`에 둔다 |
 
 - 수집기는 Python으로 확정. Kotlin으로 옮기자고 다시 제안하지 않는다.
 - Kafka는 선택 사항. Redis 작업 큐로 시작한다.
+- 모바일 앱은 만들지 않는다.
+- `compose.yaml`과 `.env`는 저장소 루트에 두고 모든 모듈이 함께 쓴다. `api/`는 `../.env`, `../compose.yaml`을 참조한다.
 
 ## 명령어
 
 ```bash
+cd api                    # Gradle 명령은 api/ 안에서 실행
 ./gradlew build -x test   # 컴파일 + jar (Docker 불필요)
 ./gradlew build           # 테스트 포함. contextLoads가 DB에 접속하므로 Docker 필요
 ./gradlew bootRun         # 실행. spring-boot-docker-compose가 MySQL 컨테이너를 자동으로 띄움
@@ -49,7 +53,7 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
 
 ## 데이터베이스 규칙
 
-- 스키마의 기준은 **Flyway 하나** (`src/main/resources/db/migration/`, `V{번호}__{설명}.sql`).
+- 스키마의 기준은 **Flyway 하나** (`api/src/main/resources/db/migration/`, `V{번호}__{설명}.sql`).
   - **이미 적용된 마이그레이션 파일은 절대 수정하지 않는다.** 변경은 새 버전 파일로.
   - ERD(`docs/erd/erd.dbml`)를 먼저 고치고 같은 변경을 마이그레이션으로 옮긴다.
 - JPA는 `ddl-auto=validate`. 엔티티와 테이블이 다르면 앱이 뜨지 않는다.

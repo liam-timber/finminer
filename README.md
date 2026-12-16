@@ -8,24 +8,22 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 
 ## 요구사항
 
-`단계`는 아래 [로드맵](#로드맵)의 단계입니다.
-
-| # | 기능 | 내용 | 단계 | 상태 |
-|---|---|---|---|---|
-| 1 | 무역 수출입 데이터 수집 | 무역 수출입 통계 수집 (**최우선**, 출처 확정 필요) | 1 | 미착수 |
-| 2 | 종목 데이터 수집 | KOSPI, KOSDAQ 전 종목 (상장폐지 종목 포함) 시세 수집 | 1 | 미착수 |
-| 3 | 공시 수집 | DART 공시 수집, 공시 종류별 후속 수집(재무·배당·기업 이벤트) 연결 | 1 | 미착수 |
-| 4 | 재무 수집 | DART 재무제표 (2015년~), 정정공시 버전 보관 | 1 | 미착수 |
-| 5 | 배당 정보 | 배당금, 시가배당률, 기준일, 배당락일, 지급일 | 1 | 미착수 |
-| 6 | 기업 이벤트 | 액면분할·병합, 유무상증자(권리락), 감자, 합병 → 수정주가 계산 | 1–2 | 미착수 |
-| 7 | 검색 | 종목 검색 (한글 부분 검색) | 2 | 미착수 |
-| 8 | 차트 | 일봉(수정주가), 분봉(1·5·10·15·60·120분), 지수 | 2–3 | 미착수 |
-| 9 | 백오피스 (웹) | 수집 현황·실패 재수집, 계정 매핑 관리, 데이터 품질 검증 | 2 | 미착수 |
-| 10 | 실시간 | 현재가, 장중 분봉 (VI 발동 이력은 1단계부터 수집) | 3 | 미착수 |
-| 11 | 수급 | 투자자별 매매동향, 프로그램매매 | 3 | 미착수 |
-| 12 | 모바일 앱 | Android·iOS | 3 | 미착수 |
-| 13 | 뉴스 수집 | 네이버 뉴스 (제목·링크 중심) | 3 | 미착수 |
-| 14 | 퀀트 | 표준화 재무(PIT), 팩터 계산, 백테스트 | 4 | 미착수 |
+| # | 기능 | 내용 | 상태 |
+|---|---|---|---|
+| 1 | 무역 수출입 데이터 수집 | 무역 수출입 통계 수집 (**최우선**, 출처 확정 필요) | 미착수 |
+| 2 | 종목 데이터 수집 | KOSPI, KOSDAQ 전 종목 (상장폐지 종목 포함) 시세 수집 | 미착수 |
+| 3 | 공시 수집 | DART 공시 수집, 공시 종류별 후속 수집(재무·배당·기업 이벤트) 연결 | 미착수 |
+| 4 | 재무 수집 | DART 재무제표 (2015년~), 정정공시 버전 보관 | 미착수 |
+| 5 | 배당 정보 | 배당금, 시가배당률, 기준일, 배당락일, 지급일 | 미착수 |
+| 6 | 기업 이벤트 | 액면분할·병합, 유무상증자(권리락), 감자, 합병 → 수정주가 계산 | 미착수 |
+| 7 | 검색 | 종목 검색 (한글 부분 검색) | 미착수 |
+| 8 | 차트 | 일봉(수정주가), 분봉(1·5·10·15·60·120분), 지수 | 미착수 |
+| 9 | 사용자 웹 | 종목 정보·차트·관심종목 화면 (`web/`) | 미착수 |
+| 10 | 실시간 | 현재가, 장중 분봉, VI 발동 이력 (VI는 일별 데이터에 남지 않으므로 먼저 수집 시작) | 미착수 |
+| 11 | 수급 | 투자자별 매매동향, 프로그램매매 | 미착수 |
+| 12 | 백오피스 (별도 저장소) | 수집 현황·실패 재수집, 계정 매핑 관리, 데이터 품질 검증 | 미착수 |
+| 13 | 뉴스 수집 | 네이버 뉴스 (제목·링크 중심) | 미착수 |
+| 14 | 퀀트 | 표준화 재무(PIT), 팩터 계산, 백테스트 | 미착수 |
 
 ## 데이터 출처
 
@@ -60,20 +58,65 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 
 ## 아키텍처
 
+```mermaid
+flowchart LR
+  subgraph SRC["외부 데이터"]
+    KRX["KRX"]
+    DART["DART"]
+    REST["증권사 REST<br/>한투 · LS"]
+    WS["증권사 WebSocket<br/>실시간 체결 · VI"]
+  end
+
+  subgraph COL["collector/ · Python"]
+    SCH["스케줄러"]
+    Q[["Redis Streams<br/>작업 큐"]]
+    W["워커<br/>출처별 어댑터 · 호출 제한"]
+    RT["실시간 구독 관리"]
+  end
+
+  subgraph STORE["저장"]
+    DB[("MySQL<br/>확정 데이터")]
+    RC[("Redis<br/>현재가 · 당일 봉 · 토큰")]
+  end
+
+  subgraph API["api/ · Spring Boot"]
+    FW["Flyway<br/>스키마 관리"]
+    SVC["서비스 API<br/>/api/**"]
+    ADM["관리 API<br/>/admin/**"]
+    PUSH["실시간 전달<br/>WebSocket · SSE"]
+  end
+
+  WEB["사용자 웹<br/>web/"]
+  BO["백오피스<br/>별도 저장소"]
+  RES["research/<br/>분석 · 백테스트"]
+
+  SCH --> Q --> W
+  KRX --> W
+  DART --> W
+  REST --> W
+  W -->|upsert| DB
+  WS --> RT
+  RT --> RC
+  RT -->|"1분봉 · VI 이벤트"| DB
+  FW -.->|테이블 생성·변경| DB
+  DB --> SVC
+  DB --> ADM
+  RC --> PUSH
+  SVC --> WEB
+  PUSH --> WEB
+  ADM --> BO
+  DB -.->|읽기 전용| RES
 ```
-[수집 · Python]                         [저장]                  [API · Spring Boot]       [클라이언트]
-KRX / DART / 증권사 REST ─┐
-                          ├→ Redis 작업 큐 → 워커 ─→ MySQL ─────→ 서비스 API ──────────→ 모바일 앱 (Android·iOS)
-증권사 WebSocket ─────────┘        │                   ↑            관리 API ────────────→ 웹 백오피스
-                                   └→ Redis (현재가, 당일 봉) ──────→ 실시간 전달 (WebSocket/SSE)
-```
+
+- **실선:** 데이터 흐름 / **점선:** 스키마 관리, 읽기 전용 접근
+- 테이블 구조는 `api/`의 Flyway만 바꿉니다. 수집기와 분석 코드는 데이터를 읽고 쓰기만 합니다.
 
 | 구성 요소 | 역할 |
 |---|---|
 | Python 수집기 | 출처별 어댑터, 스케줄러, 작업 큐 워커, 실시간 구독 관리 |
 | Redis | 작업 큐, 호출 제한, API 토큰, 현재가·호가·당일 봉 (잃어도 다시 만들 수 있는 값) |
 | MySQL | 확정된 데이터의 영구 저장 (시세, 재무, 공시, 이벤트) |
-| Spring Boot | 서비스 API (앱), 관리 API (백오피스), 실시간 전달 |
+| Spring Boot (`api/`) | 서비스 API (사용자 웹), 관리 API (백오피스), 실시간 전달 |
 | Kafka (선택) | 공시 → 재무·배당·이벤트 수집 같은 도메인 이벤트 파이프라인. Redis로 시작하고 필요할 때 도입 |
 
 ## 데이터 설계 원칙
@@ -105,20 +148,9 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | 수집기 | Python | 예정 |
 | 큐·캐시 | Redis | 예정 |
 | 이벤트 스트리밍 | Kafka | 선택 |
-| 웹 백오피스 | React + TypeScript (Vite) | 예정 |
-| 모바일 앱 | React Native (Expo) 검토 중 | 예정 |
+| 사용자 웹 | 미정 (`web/`) | 예정 |
+| 백오피스 | React + TypeScript (Vite), 별도 저장소 | 예정 |
 | 차트 | TradingView Lightweight Charts | 예정 |
-
-## 로드맵
-
-| 단계 | 내용 | 결과물 |
-|---|---|---|
-| 1 | 무역 수출입, 종목 마스터, 거래일 캘린더, 일봉, 공시, 재무, 배당 수집 + 백필. Redis 작업 큐와 수집 이력. **VI 이벤트 수집 시작** | SQL로 종목 분석이 가능한 DB |
-| 2 | 서비스 API, 종목 검색, 수정주가 계산, 일봉 차트, 백오피스 | 종목 정보 화면 |
-| 3 | 실시간 구독(우량주 고정 + 거래대금 상위 + 조회 종목), 분봉 차트, 수급, 뉴스, 모바일 앱 | 장중 모니터링 |
-| 4 | 표준화 재무(PIT), 팩터, 백테스트 | 전략 검증 |
-
-VI 이력은 일별 데이터에 남지 않아 나중에 구할 수 없으므로, 실시간 화면보다 먼저 1단계에서 수집을 시작합니다.
 
 ## 주요 결정
 
@@ -183,7 +215,7 @@ docker compose up -d
 ### 3. 애플리케이션 실행
 
 ```bash
-chmod +x gradlew   # 처음 한 번 (실행 권한이 없을 때)
+cd api
 ./gradlew bootRun
 ```
 
@@ -195,7 +227,7 @@ chmod +x gradlew   # 처음 한 번 (실행 권한이 없을 때)
 - 테이블 생성·변경은 **Flyway 마이그레이션 파일로만** 합니다. 스키마의 기준은 Flyway 하나입니다.
   - Python 수집기는 테이블을 **읽고 쓰기만** 하고, 테이블을 만들거나 바꾸지 않습니다 (ORM 자동 생성 기능 사용 금지).
   - Kotlin과 Python이 같은 테이블을 쓰므로, 컬럼을 바꾸면 양쪽 코드를 함께 수정합니다.
-  - 위치: `src/main/resources/db/migration/`
+  - 위치: `api/src/main/resources/db/migration/`
   - 파일명: `V1__init.sql`, `V2__add_dividend.sql`처럼 버전 번호를 붙입니다.
   - 이미 적용된 파일은 수정하지 않고, 새 버전 파일을 추가합니다.
 - JPA 엔티티와 테이블 구조가 다르면 앱이 시작되지 않습니다 (`ddl-auto=validate`).
@@ -206,30 +238,28 @@ chmod +x gradlew   # 처음 한 번 (실행 권한이 없을 때)
 
 ## 프로젝트 구조
 
+모노레포입니다. 사용자용 서비스는 이 저장소에, 관리자용 백오피스는 별도 저장소에 둡니다.
+
 ```
 finminer/
-├── compose.yaml                     # MySQL 컨테이너 정의
-├── build.gradle.kts                 # 빌드 설정, 의존성
-├── .env                             # API 키 (git 제외)
-├── docs/
-│   └── erd/                         # ERD (DBML, dbdiagram 레이아웃)
-├── tr_cd/                           # 증권사 API 명세 자료 (TR 문서)
-├── src/                             # API 서버 (Kotlin, Spring Boot)
-│   ├── main/
-│   │   ├── kotlin/com/finminer/     # 애플리케이션 코드
-│   │   └── resources/
-│   │       ├── application.properties
-│   │       └── db/migration/        # Flyway SQL 파일 (스키마의 기준)
-│   └── test/kotlin/com/finminer/    # 테스트
+├── api/                             # API 서버 (Kotlin, Spring Boot)
+│   ├── build.gradle.kts, gradlew    # 빌드 (api/ 안에서 실행)
+│   └── src/
+│       ├── main/
+│       │   ├── kotlin/com/finminer/ # 애플리케이션 코드
+│       │   └── resources/
+│       │       ├── application.properties
+│       │       └── db/migration/    # Flyway SQL 파일 (스키마의 기준)
+│       └── test/kotlin/com/finminer/
 ├── collector/                       # 수집기 (Python) — 예정
-│   ├── pyproject.toml
-│   └── finminer_collector/
-│       ├── sources/                 # 출처별 어댑터 (krx, dart, kis, ls)
-│       ├── jobs/                    # 수집 작업 (일봉, 공시, 재무, 배당, VI)
-│       ├── queue/                   # Redis Streams 작업 큐, 워커, 호출 제한
-│       ├── db/                      # MySQL 저장 (upsert)
-│       └── enums.py                 # DB CHECK 제약과 같은 값
-└── research/                        # 분석·백테스트 (Python, 4단계) — 예정
+├── research/                        # 분석·백테스트 (Python) — 예정
+├── web/                             # 사용자 웹 — 예정
+├── docs/erd/                        # ERD (DBML, dbdiagram 레이아웃)
+├── tr_cd/                           # 증권사 API 명세 자료 (TR 문서)
+├── compose.yaml                     # MySQL (+ Redis 예정), 모든 모듈 공용
+├── .env                             # API 키, DB 비밀번호 (git 제외), 모든 모듈 공용
+├── CLAUDE.md                        # Claude Code 작업 규칙
+└── .claude/                         # Claude Code 설정, 스킬
 ```
 
 ## 면책
