@@ -1,6 +1,6 @@
 // finminer ERD v2 — 종목 정보 서비스 우선, 퀀트·분석·백테스트 확장 고려
 // 범위: 종목·시세·재무·배당·공시·기업 이벤트·지수·수급·수집 이력
-// 제외: 무역 수출입(출처 미정), 뉴스, 사용자(회원·관심종목) — 확정 후 추가
+// 제외: 무역 수출입(출처 미정), 뉴스, 해외 주식(출처 KIS, 설계 예정), 사용자(회원·관심종목) — 확정 후 추가
 
 Project finminer {
   database_type: 'MySQL'
@@ -44,7 +44,8 @@ Enum stock_type {
 
 Enum data_source {
   KRX
-  LS     [note: 'LS증권 Open API (실시간·1분봉)']
+  LS     [note: 'LS증권 Open API (국내 실시간·1분봉)']
+  KIS    [note: '한국투자증권 Open API (해외 주식). 해외 테이블 생성 시 CHECK에 추가']
   DART
   NAVER  [note: '네이버 검색 API (뉴스)']
   CALC  [note: '내부 계산값']
