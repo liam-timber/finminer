@@ -199,7 +199,7 @@ cd api
 | 인프라 코드 | 네트워크·권한은 Pulumi 코드로만 변경해 PR로 검토하고, 정책 코드로 위험 설정(DB 포트 공개, 암호화 미설정)을 배포 전에 차단 |
 
 - 회원 기능이나 공개 서비스를 시작할 때는 개인정보보호법, 유사투자자문업 해당 여부, 시세 재배포 약관을 먼저 검토합니다.
-- 보안 문제를 발견하면 공개 이슈 대신 저장소 소유자에게 비공개로 알려 주세요.
+- 보안 문제를 발견하면 공개 이슈 대신 [Security 탭의 Report a vulnerability](https://github.com/liam-timber/finminer/security/advisories/new)로 비공개 제보해 주세요.
 
 ## 프로젝트 구조
 
