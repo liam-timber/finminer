@@ -43,7 +43,7 @@ Enum stock_type {
 }
 
 Enum data_source {
-  KRX
+  DATA_GO_KR [note: '공공데이터포털 금융위원회 API (종목·일봉·지수). KRX Open API 종료로 대체']
   LS     [note: 'LS증권 Open API (국내 실시간·1분봉)']
   KIS    [note: '한국투자증권 Open API (해외 주식). 해외 테이블 생성 시 CHECK에 추가']
   DART
@@ -190,7 +190,7 @@ Table industry {
   name       varchar(100) [not null]
   parent_id  int          [ref: > industry.id, note: '상위 업종']
 
-  Note: 'KRX 업종 분류 기준. WICS·GICS는 라이선스 확인 후 별도 분류 체계로 추가'
+  Note: 'KRX 업종 분류 체계(코드). 수집 출처는 #53에서 확인. WICS·GICS는 라이선스 확인 후 별도 분류 체계로 추가'
 }
 
 Table trading_calendar {
@@ -350,8 +350,8 @@ Table daily_valuation {
   }
 
   Note: '''
-  KRX 제공 투자지표. 서비스 화면 표시용.
-  퀀트용 지표는 KRX 산식에 의존하지 않고 financial_metric(PIT) + daily_price로 직접 계산한다.
+  투자지표. KRX 제공 지표를 쓰지 않으므로 financial_metric(PIT) + daily_price로 직접 계산해 채운다 (source = CALC).
+  서비스 화면 표시용. 퀀트도 같은 산식을 쓴다.
   '''
 }
 
