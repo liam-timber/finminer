@@ -88,6 +88,7 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | 백오피스 | React + TypeScript (Vite), 별도 저장소 | 예정 |
 | 차트 | TradingView Lightweight Charts | 예정 |
 | LLM · 에이전트 | MCP 서버 (데이터 조회 도구), A2A (다중 에이전트, 선택) | 예정 |
+| 인프라 (IaC) | Pulumi (Python), AWS 또는 GCP | 예정 |
 
 ## 주요 결정
 
@@ -103,6 +104,7 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | MySQL `ENUM` 대신 **VARCHAR + CHECK** | 값 추가·순서 변경 시 대형 테이블 재작성 방지 |
 | **LLM은 MCP 도구로만 데이터 접근** | 테이블 직접 SQL은 숫자 오류·미래참조 위험. 정해진 조회 도구만 열고, 답변의 숫자는 도구 결과에서만 가져오며 기준일·출처를 함께 표시 |
 | **MCP 먼저, A2A는 나중** | 챗봇이 데이터를 불러오는 데는 MCP로 충분. A2A는 에이전트가 여러 개로 늘어날 때 도입 |
+| **인프라는 Pulumi (Python)** | 수집기·분석과 같은 언어로 네트워크·서버를 코드로 관리. AWS·GCP를 같은 도구로 다룰 수 있어 클라우드 선택을 미룰 수 있음 |
 | **개인 사용으로 시작** | 증권사 API 시세 재배포 제약. 공개 시 라이선스 데이터로 교체 |
 
 ## 개발 환경 준비
@@ -162,6 +164,22 @@ cd api
 - 고정된 값 목록(시장, 보고서 종류 등)은 MySQL `ENUM` 대신 **`VARCHAR` + `CHECK` 제약 + 코드 enum**으로 관리합니다. JPA는 `@Enumerated(EnumType.STRING)`만 씁니다.
 - 수집 데이터는 soft delete(`deleted_at`)를 쓰지 않습니다. 상장폐지 같은 변화는 상태 컬럼(`delisted_date`)으로 표현합니다.
 
+## 배포 (예정)
+
+클라우드 인프라는 `infra/`의 **Pulumi (Python)** 코드로 만들고 바꿉니다. 콘솔에서 직접 만들지 않습니다.
+
+| 구성 | 방향 |
+|---|---|
+| 네트워크 | VPC 하나에 공개 서브넷과 비공개 서브넷을 나눔 |
+| 공개 서브넷 | API 서버, 사용자 웹 (로드밸런서 뒤) |
+| 비공개 서브넷 | MySQL, Redis, 수집기, 에이전트. 외부에서 직접 접근 불가 |
+| 보안 그룹 | DB·Redis 포트는 VPC 내부에서만 허용 |
+| 외부 호출 | 수집기는 NAT를 거쳐 나감. 증권사 API의 IP 등록 요구에 대비해 출구 IP 고정 (확인 필요) |
+| 상태 관리 | Pulumi state는 Pulumi Cloud 또는 S3·GCS 버킷 |
+
+- 배포는 종목 정보 서비스(M3) 이후에 진행합니다. 그전까지는 Docker Compose로 로컬에서 운영합니다.
+- 증권사 시세를 클라우드 서버에서 받는 것이 약관상 허용되는지 먼저 확인합니다.
+
 ## 프로젝트 구조
 
 모노레포입니다. 사용자용 서비스는 이 저장소에, 관리자용 백오피스는 별도 저장소에 둡니다.
@@ -181,6 +199,7 @@ finminer/
 ├── research/                        # 분석·백테스트 (Python) — 예정
 ├── web/                             # 사용자 웹 — 예정
 ├── agent/                           # LLM 에이전트 (Python) — 예정, MCP 서버는 api/에 둠
+├── infra/                           # 클라우드 인프라 (Pulumi, Python) — 예정
 ├── docs/erd/                        # ERD (DBML, dbdiagram 레이아웃)
 ├── tr_cd/                           # 증권사 API 명세 자료 (TR 문서)
 ├── compose.yaml                     # MySQL (+ Redis 예정), 모든 모듈 공용
