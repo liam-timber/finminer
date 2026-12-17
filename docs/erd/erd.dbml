@@ -18,7 +18,7 @@ Project finminer {
      퀀트는 available_date, *_history 같은 "시점" 경로로 조회한다.
 
   물리 설계 메모
-  - Enum은 MySQL ENUM이 아니라 VARCHAR + Kotlin enum으로 구현 (값 추가 시 DDL 불필요).
+  - Enum은 MySQL ENUM이 아니라 VARCHAR + CHECK 제약으로 구현. CHECK가 기준이고 Kotlin·Python enum을 맞춘다.
   - 대용량 시계열(daily_*, minute_price, financial_item)은 물리 FK 제약을 걸지 않고 인덱스만 둔다.
     아래 ref는 관계 표시용이다. 기준 테이블(company, stock 등)은 FK를 건다.
   - 백필 시작: 재무는 DART 정형 데이터가 있는 2015년부터. 시세는 그 이전도 가능.
@@ -45,6 +45,7 @@ Enum stock_type {
 Enum data_source {
   KRX
   KIS   [note: '한국투자증권 Open API']
+  LS    [note: 'LS증권 Open API']
   DART
   CALC  [note: '내부 계산값']
 }
@@ -154,7 +155,7 @@ Table stock {
   indexes {
     (stock_code, listed_date) [unique, note: '폐지된 종목코드 재사용 대비']
     stock_code
-    name [note: '검색은 ngram FULLTEXT 인덱스로 별도 구성']
+    name [note: '검색은 ngram FULLTEXT 인덱스 (DDL에서 추가)']
   }
 
   Note: '''
@@ -286,7 +287,7 @@ Table vi_event {
   created_at      datetime [not null]
 
   indexes {
-    (stock_id, triggered_at)
+    (stock_id, triggered_at, vi_type) [unique, note: '재접속 시 중복 방지 (멱등 upsert)']
     (triggered_at)
   }
 
@@ -455,6 +456,7 @@ Table corporate_event {
   created_at      datetime             [not null]
 
   indexes {
+    (stock_id, event_type, ex_date) [unique, note: '멱등 upsert']
     (stock_id, ex_date)
   }
 
@@ -559,7 +561,7 @@ Table financial_item {
   ord                  int           [note: 'DART 표시 순서']
 
   indexes {
-    (financial_report_id, fs_account_id)
+    (financial_report_id, fs_account_id) [unique, note: '멱등 upsert. 한 보고서에 같은 계정이 두 번 나오는지 확인 필요']
   }
 
   Note: 'DART 전체 재무제표 원본. 가장 큰 테이블이므로 물리 FK 없이 인덱스만 둔다'
