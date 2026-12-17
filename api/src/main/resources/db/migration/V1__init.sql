@@ -94,7 +94,7 @@ CREATE TABLE daily_price (
     collected_at   DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (stock_id, trade_date),
     KEY idx_daily_price_date (trade_date),
-    CONSTRAINT chk_daily_price_source CHECK (source IN ('KRX', 'KIS', 'LS', 'DART', 'CALC'))
+    CONSTRAINT chk_daily_price_source CHECK (source IN ('KRX', 'LS', 'DART', 'NAVER', 'CALC'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='원주가 일봉 (수정 전). 물리 FK 없음';
 
 CREATE TABLE vi_event (
@@ -112,7 +112,7 @@ CREATE TABLE vi_event (
     KEY idx_vi_event_triggered (triggered_at),
     CONSTRAINT fk_vi_event_stock FOREIGN KEY (stock_id) REFERENCES stock (id),
     CONSTRAINT chk_vi_event_vi_type CHECK (vi_type IN ('STATIC', 'DYNAMIC')),
-    CONSTRAINT chk_vi_event_source  CHECK (source IN ('KRX', 'KIS', 'LS', 'DART', 'CALC'))
+    CONSTRAINT chk_vi_event_source  CHECK (source IN ('KRX', 'LS', 'DART', 'NAVER', 'CALC'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='VI 발동 이력 (실시간으로만 수집 가능)';
 
 -- ───────────────────────── 공시·이벤트 ─────────────────────────
@@ -183,7 +183,7 @@ CREATE TABLE dividend (
     CONSTRAINT fk_dividend_disclosure FOREIGN KEY (disclosure_id) REFERENCES disclosure (id),
     CONSTRAINT chk_dividend_kind   CHECK (dividend_kind IN ('ANNUAL', 'INTERIM', 'QUARTERLY')),
     CONSTRAINT chk_dividend_type   CHECK (dividend_type IN ('CASH', 'STOCK')),
-    CONSTRAINT chk_dividend_source CHECK (source IN ('KRX', 'KIS', 'LS', 'DART', 'CALC'))
+    CONSTRAINT chk_dividend_source CHECK (source IN ('KRX', 'LS', 'DART', 'NAVER', 'CALC'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='배당 (종목 단위)';
 
 -- ───────────────────────── 재무 (원천) ─────────────────────────
