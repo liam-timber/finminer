@@ -48,10 +48,11 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
 ```bash
 cd api                    # Gradle 명령은 api/ 안에서 실행
 ./gradlew build -x test   # 컴파일 + jar (Docker 불필요)
-./gradlew build           # 테스트 포함. contextLoads가 DB에 접속하므로 Docker 필요
+./gradlew build           # 테스트 포함. Testcontainers가 PostgreSQL 17 컨테이너를 띄우므로 Docker 필요
 ./gradlew bootRun         # 실행. spring-boot-docker-compose가 PostgreSQL 컨테이너를 자동으로 띄움
 ```
 
+- 테스트 DB는 Testcontainers(`TestcontainersConfiguration`)로 실제 PostgreSQL 17을 쓴다. H2 등 인메모리 DB로 대체하지 않는다 (CHECK·부분 인덱스·TIMESTAMPTZ 동작이 다름).
 - JDK: Amazon Corretto **21.0.13.1 이상** (보안 패치 요구사항). `JAVA_HOME`은 `~/.zshrc`에서 21로 고정됨.
 - 비밀 값은 `.env` (git 제외). 새 키를 쓰면 `.env.example`에 이름만 추가한다.
 
