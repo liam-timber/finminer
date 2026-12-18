@@ -21,6 +21,7 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
   - type: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `ci`, `data`(수집·스키마)
   - 예: `feat: 일봉 수집기 추가 (#1)`
 - `main`에는 PR로 합친다. 이슈가 끝났을 때만 PR 본문에 `closes #번호`를 넣고, 진행 중이면 `#번호`로 연결만 한다.
+- PR을 올리면 답변에 **무엇을 merge하면 되는지** 명시한다: PR 번호·링크, 브랜치 방향(`<브랜치> → main`), merge 시 닫히는 이슈. 열린 PR이 여러 개면 merge 순서도 적는다.
 
 ## 구성
 
