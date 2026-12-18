@@ -87,7 +87,8 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | 백오피스 | React + TypeScript (Vite), 별도 저장소 | 예정 |
 | 차트 | TradingView Lightweight Charts | 예정 |
 | LLM · 에이전트 | MCP 서버 (데이터 조회 도구), A2A (다중 에이전트, 선택) | 예정 |
-| 인프라 (IaC) | Pulumi (Python), AWS 또는 GCP | 예정 |
+| 클라우드 | GCP (서울 리전 asia-northeast3), Compute Engine VM + Docker Compose | 준비 중 |
+| 인프라 (IaC) | Pulumi (Python) | 예정 |
 
 ## 주요 결정
 
@@ -103,7 +104,8 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | MySQL `ENUM` 대신 **VARCHAR + CHECK** | 값 추가·순서 변경 시 대형 테이블 재작성 방지 |
 | **LLM은 MCP 도구로만 데이터 접근** | 테이블 직접 SQL은 숫자 오류·미래참조 위험. 정해진 조회 도구만 열고, 답변의 숫자는 도구 결과에서만 가져오며 기준일·출처를 함께 표시 |
 | **MCP 먼저, A2A는 나중** | 챗봇이 데이터를 불러오는 데는 MCP로 충분. A2A는 에이전트가 여러 개로 늘어날 때 도입 |
-| **인프라는 Pulumi (Python)** | 수집기·분석과 같은 언어로 네트워크·서버를 코드로 관리. AWS·GCP를 같은 도구로 다룰 수 있어 클라우드 선택을 미룰 수 있음 |
+| **클라우드는 GCP, VM 1대로 시작** | 서울 리전으로 증권사 서버와 지연이 짧음. 개인 규모에서는 관리형 DB(Cloud SQL)·쿠버네티스보다 VM 1대 + Compose가 비용·운영 모두 단순 |
+| **인프라는 Pulumi (Python)** | 수집기·분석과 같은 언어로 네트워크·서버를 코드로 관리하고 PR로 검토 |
 | **개인 사용으로 시작** | 증권사 API 시세 재배포 제약. 공개 시 라이선스 데이터로 교체 |
 
 ## 개발 환경 준비
@@ -165,19 +167,22 @@ cd api
 
 ## 배포 (예정)
 
-클라우드 인프라는 `infra/`의 **Pulumi (Python)** 코드로 만들고 바꿉니다. 콘솔에서 직접 만들지 않습니다.
+**GCP** 서울 리전(asia-northeast3)에 VM 1대를 두고, 로컬과 같은 `compose.yaml`로 MySQL·Redis·API·수집기를 함께 띄웁니다. 인프라는 `infra/`의 **Pulumi (Python)** 코드로 관리합니다. 첫 VM은 콘솔에서 만들었으며, #40에서 Pulumi 코드로 가져옵니다(`pulumi import`). 이후 변경은 코드로만 합니다.
 
 | 구성 | 방향 |
 |---|---|
-| 네트워크 | VPC 하나에 공개 서브넷과 비공개 서브넷을 나눔 |
-| 공개 서브넷 | API 서버, 사용자 웹 (로드밸런서 뒤) |
-| 비공개 서브넷 | MySQL, Redis, 수집기, 에이전트. 외부에서 직접 접근 불가 |
-| 보안 그룹 | DB·Redis 포트는 VPC 내부에서만 허용 |
-| 외부 호출 | 수집기는 NAT를 거쳐 나감. 증권사 API의 IP 등록 요구에 대비해 출구 IP 고정 (확인 필요) |
-| 상태 관리 | Pulumi state는 Pulumi Cloud 또는 S3·GCS 버킷 |
+| 서버 | Compute Engine `e2-standard-2` (vCPU 2, 메모리 8GB), 표준 VM (Spot 미사용: 장중 회수되면 실시간 수집이 끊김), Ubuntu 24.04 LTS |
+| 디스크 | pd-balanced 100GB로 시작, 1분봉 적재량에 맞춰 증설. 스냅샷 일정으로 매일 백업 |
+| 네트워크 | 전용 VPC. 방화벽은 기본 거부, MySQL·Redis 포트는 외부에 열지 않음 (컨테이너 내부 통신만) |
+| 접속 | SSH 포트 외부 미개방. IAP TCP 전달(`35.235.240.0/20`만 허용) + OS Login으로만 접속 |
+| 외부 호출 | 증권사·DART·공공데이터포털·네이버 호출은 고정 외부 IP 또는 Cloud NAT로 나감. 증권사의 IP 등록 요구 여부는 확인 필요 |
+| 권한 | VM 전용 서비스 계정에 필요한 권한만 부여 (기본 Compute 서비스 계정의 Editor 권한 사용 안 함) |
+| 백업 | MySQL 덤프를 매일 Cloud Storage(GCS) 버킷에 저장 (버전 관리·보존 정책) |
+| 공개 시 | 사용자 웹을 공개할 때 HTTPS 로드밸런서 + Cloud Armor 앞단 추가 |
+| 상태 관리 | Pulumi state는 GCS 버킷 또는 Pulumi Cloud |
 
-- 배포는 종목 정보 서비스(M3) 이후에 진행합니다. 그전까지는 Docker Compose로 로컬에서 운영합니다.
 - 증권사 시세를 클라우드 서버에서 받는 것이 약관상 허용되는지 먼저 확인합니다.
+- Billing 예산 알림을 설정해 비용 급증을 막습니다.
 
 ## 보안
 
@@ -185,11 +190,11 @@ cd api
 
 | 영역 | 원칙 |
 |---|---|
-| 비밀 값 | 키·비밀번호는 `.env`(git 제외)에만. 배포 후에는 Secrets Manager / Secret Manager로 옮기고 정기 교체. 로그에 키·토큰을 남기지 않음 |
+| 비밀 값 | 키·비밀번호는 `.env`(git 제외)에만. 배포 후에는 GCP Secret Manager로 옮기고 정기 교체. 로그에 키·토큰을 남기지 않음 |
 | 증권사 키 | LS증권 키는 잔고 없는 **수집 전용 계좌**로 발급. 수집기는 조회 TR만 등록하고 주문 API 호출 경로를 두지 않음 |
 | 저장소 | Secret scanning·Push protection, Dependabot 사용. `main`은 PR로만 merge, force push 금지. 증권사 API 명세(`tr_cd/`)는 git 제외 |
-| 네트워크 | 공개 구간에는 로드밸런서만. API·DB·Redis·수집기는 비공개 서브넷. SSH 미개방(SSM / IAP 접속). 수집기 외부 호출은 허용 목록만. 로컬 compose 포트는 `127.0.0.1`에만 |
-| 접근 관리 | 클라우드·GitHub·증권사 계정 MFA. CI는 OIDC 임시 자격 증명(장기 키 금지). 서비스별 IAM 역할·DB 계정 분리 (수집기 쓰기 / API 읽기 위주 / 분석·에이전트 읽기 전용 / Flyway DDL) |
+| 네트워크 | 방화벽 기본 거부, DB·Redis 포트 외부 미개방. 공개 시에도 로드밸런서만 외부에 노출. SSH 미개방(IAP 접속). 수집기 외부 호출은 허용 목록만. 로컬 compose 포트는 `127.0.0.1`에만 |
+| 접근 관리 | GCP·GitHub·증권사 계정 MFA. CI는 Workload Identity Federation(OIDC) 임시 자격 증명(서비스 계정 키 파일 금지). 서비스 계정 최소 권한, DB 계정 분리 (수집기 쓰기 / API 읽기 위주 / 분석·에이전트 읽기 전용 / Flyway DDL) |
 | 앱 인증 | OAuth2/OIDC 외부 로그인 + Spring Security (비밀번호 직접 저장 안 함). `USER` / `ADMIN` 권한 분리, 관리 API와 백오피스는 VPN 또는 Zero Trust 뒤에만. 관리자 행위는 감사 로그 |
 | 애플리케이션 | SQL 파라미터 바인딩만, 외부 텍스트(공시·뉴스) 출력 시 이스케이프, 사용자 입력 URL 서버 요청 금지(SSRF), 호출 수 제한, 의존성 버전 고정 |
 | 데이터 무결성 | 모든 행에 출처 기록, 다른 출처와 표본 대조로 검증, 이상값 탐지. 원천은 덮어쓰지 않음 |
