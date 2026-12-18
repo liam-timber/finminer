@@ -1,0 +1,6 @@
+# Pulumi.dev.yaml 형식. 실제 파일은 git에서 제외된다 (공개 저장소).
+# 만들기: pulumi config set gcp:project <프로젝트 ID>
+#         pulumi config set alertChannelId <알림 채널 숫자 ID>
+config:
+  gcp:project: your-gcp-project-id
+  finminer-infra:alertChannelId: "0000000000000000000"

@@ -1,0 +1,9 @@
+[project]
+name = "finminer-research"
+version = "0.1.0"
+description = "finminer 분석·백테스트"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv]
+package = false

@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+# 스택 설정에는 프로젝트 ID와 알림 채널 ID가 들어간다 (공개 저장소). 형식은 Pulumi.dev.yaml.example
+Pulumi.*.yaml
+!Pulumi.*.yaml.example

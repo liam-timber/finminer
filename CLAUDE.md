@@ -27,14 +27,17 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
 | 영역 | 기술 | 위치 |
 |---|---|---|
 | API 서버 | Kotlin 2.3, Spring Boot 4.1, JPA, Flyway | `api/` |
-| 수집기 (예정) | Python 3.11+ | `collector/` |
-| 분석·백테스트 (예정) | Python | `research/` |
+| 수집기 (예정) | Python 3.14 (uv) | `collector/` |
+| 분석·백테스트 (예정) | Python 3.14 (uv) | `research/` |
+| 인프라 | Pulumi (Python, uv), state는 GCS | `infra/` |
 | DB | PostgreSQL 17 (Docker Compose) | `compose.yaml` |
 | 큐·캐시 (예정) | Redis | `compose.yaml`에 추가 예정 |
 | 사용자 웹 (예정) | 미정 | `web/` |
 | 백오피스 (예정) | React + TS | **별도 저장소**. 관리 API는 이 저장소의 `api/`에 둔다 |
 
 - 수집기는 Python으로 확정. Kotlin으로 옮기자고 다시 제안하지 않는다.
+- **Python 의존성은 uv로 관리한다.** 모듈마다 `pyproject.toml` + `uv.lock`(커밋) + `.python-version`. `requirements.txt`와 `pip install`은 쓰지 않는다. 추가 `uv add`, 설치 `uv sync`, 실행 `uv run`. 가상환경은 `.venv/`(git 제외).
+- GCP 리소스는 콘솔에서 만들거나 고치지 않고 `infra/`의 Pulumi 코드로 바꾼다 (`pulumi preview --diff` 결과를 PR에 첨부).
 - Kafka는 선택 사항. Redis 작업 큐로 시작한다.
 - 모바일 앱은 만들지 않는다.
 - `compose.yaml`과 `.env`는 저장소 루트에 두고 모든 모듈이 함께 쓴다. `api/`는 `../.env`, `../compose.yaml`을 참조한다.
