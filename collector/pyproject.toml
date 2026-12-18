@@ -1,0 +1,9 @@
+[project]
+name = "finminer-collector"
+version = "0.1.0"
+description = "finminer 수집기 (공공데이터포털, DART, LS증권, 네이버)"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv]
+package = false

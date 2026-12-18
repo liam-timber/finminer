@@ -47,3 +47,8 @@ out/
 
 ### 증권사 API 명세 (약관상 공개 금지) ###
 tr_cd/
+
+### Python (uv) ###
+.venv/
+__pycache__/
+*.pyc
