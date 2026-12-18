@@ -10,7 +10,7 @@ description: 빌드 실패, 앱 기동 실패, 수집 오류, 데이터 불일�
 ## 절차
 1. **문제 정의:** 기대한 동작, 실제 동작, 처음 발생 시점, 최근 변경(`git log`, 설정, 의존성, JDK 버전)
 2. **재현:** 가장 짧은 재현 명령을 찾는다.
-3. **자료 수집:** 전체 에러 메시지와 스택 트레이스, 관련 로그(`docker compose logs mysql`, Gradle `--stacktrace`), 환경(`java -version`, `echo $JAVA_HOME`, Docker 상태)
+3. **자료 수집:** 전체 에러 메시지와 스택 트레이스, 관련 로그(`docker compose logs postgres`, Gradle `--stacktrace`), 환경(`java -version`, `echo $JAVA_HOME`, Docker 상태)
 4. **특이점:** 특정 종목·날짜·출처·환경에서만 나는지 좁힌다.
 5. **가설:** 각 가설마다 "무엇을 보면 맞는지/틀린지"를 먼저 적는다.
 6. **검증:** 한 번에 하나만 바꾸고 결과를 본다. 기각된 가설도 기록한다 (다음 가설의 근거가 된다).

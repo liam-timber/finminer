@@ -1,19 +1,17 @@
 services:
-  mysql:
-    image: 'mysql:8.4'
+  postgres:
+    image: 'postgres:17'
     environment:
-      - 'MYSQL_DATABASE=${MYSQL_DATABASE}'
-      - 'MYSQL_USER=${MYSQL_USER}'
-      - 'MYSQL_PASSWORD=${MYSQL_PASSWORD}'
-      - 'MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}'
+      - 'POSTGRES_DB=${POSTGRES_DB}'
+      - 'POSTGRES_USER=${POSTGRES_USER}'
+      - 'POSTGRES_PASSWORD=${POSTGRES_PASSWORD}'
       - 'TZ=Asia/Seoul'
-    command:
-      - '--character-set-server=utf8mb4'
-      - '--collation-server=utf8mb4_0900_ai_ci'
+      - 'PGTZ=Asia/Seoul'
     ports:
-      - '3306:3306'
+      - '127.0.0.1:5432:5432'
     volumes:
-      - 'mysqldata:/var/lib/mysql'
+      - 'pgdata:/var/lib/postgresql/data'
+    restart: unless-stopped
 
 volumes:
-  mysqldata:
+  pgdata:
