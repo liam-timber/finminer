@@ -73,7 +73,7 @@
 <text x="535.0" y="460.0" font-size="11" text-anchor="middle" fill="#64748b">체결 · VI</text>
 <path d="M700,214 A70.0,9 0 0,0 840,214 V268 A70.0,9 0 0,1 700,268 Z" fill="#ffffff" stroke="#fcd34d" stroke-width="1.5"/>
 <ellipse cx="770.0" cy="214" rx="70.0" ry="9" fill="#ffffff" stroke="#fcd34d" stroke-width="1.5"/>
-<text x="770.0" y="244.0" font-size="14" font-weight="600" text-anchor="middle" fill="#0f172a">MySQL</text>
+<text x="770.0" y="244.0" font-size="14" font-weight="600" text-anchor="middle" fill="#0f172a">PostgreSQL</text>
 <text x="770.0" y="261.0" font-size="11" text-anchor="middle" fill="#64748b">확정 데이터</text>
 <path d="M700,425 A70.0,9 0 0,0 840,425 V479 A70.0,9 0 0,1 700,479 Z" fill="#ffffff" stroke="#fcd34d" stroke-width="1.5"/>
 <ellipse cx="770.0" cy="425" rx="70.0" ry="9" fill="#ffffff" stroke="#fcd34d" stroke-width="1.5"/>

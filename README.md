@@ -44,13 +44,13 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 |---|---|---|
 | 외부 데이터 | | 공공데이터포털(금융위원회), Open DART, LS증권 Open API, 네이버 검색 API, 무역 통계 (출처 확정 예정) |
 | 수집 | `collector/` | 출처별 어댑터, 스케줄러, 작업 큐 워커, 실시간 구독 관리 |
-| 저장 | `compose.yaml` | MySQL: 확정 데이터 / Redis: 작업 큐, 호출 제한, 토큰, 현재가·당일 봉 |
+| 저장 | `compose.yaml` | PostgreSQL: 확정 데이터 / Redis: 작업 큐, 호출 제한, 토큰, 현재가·당일 봉 |
 | 제공 | `api/` | 서비스 API, 관리 API, 실시간 전달 (SSE · WebSocket), MCP 서버 (예정) |
 | 사용 | `web/`, 별도 저장소, `research/`, `agent/` | 종목 정보 화면, 수집 관리, 분석·백테스트, AI 에이전트 (예정) |
 
-- 수집과 제공은 서로 직접 호출하지 않고 **저장(MySQL · Redis)을 통해서만** 만납니다.
+- 수집과 제공은 서로 직접 호출하지 않고 **저장(PostgreSQL · Redis)을 통해서만** 만납니다.
 - 테이블 구조는 `api/`의 **Flyway만** 바꿉니다. 수집기와 분석 코드는 데이터를 읽고 쓰기만 합니다.
-- `research/`는 MySQL을 읽기 전용으로 직접 읽습니다 (대량 시계열 조회).
+- `research/`는 PostgreSQL을 읽기 전용으로 직접 읽습니다 (대량 시계열 조회).
 - 점선 상자(MCP 서버, AI 에이전트)는 예정입니다. LLM은 MCP로 정해진 조회 도구만 불러 데이터를 읽습니다.
 - Kafka는 선택 사항입니다. Redis 작업 큐로 시작하고 필요할 때 도입합니다.
 
@@ -77,7 +77,7 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | 구분 | 사용 기술 | 상태 |
 |---|---|---|
 | API 서버 | Kotlin 2.3 (JVM 21), Spring Boot 4.1 (Web MVC, Data JPA, Validation, Actuator) | 구성됨 |
-| 데이터베이스 | MySQL 8.4 (Docker) | 구성됨 |
+| 데이터베이스 | PostgreSQL 17 (Docker) | 구성됨 |
 | DB 마이그레이션 | Flyway | 구성됨 |
 | 빌드 | Gradle (Kotlin DSL) | 구성됨 |
 | 수집기 | Python | 예정 |
@@ -94,14 +94,14 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 
 | 결정 | 이유 |
 |---|---|
-| PostgreSQL → **MySQL** | 처음 선택 이유였던 ACID는 MySQL(InnoDB)도 동일하게 지원. 마이그레이션·엔티티가 없는 초기라 전환 비용이 없었음 |
+| MySQL → **PostgreSQL** (#57) | 1분봉 같은 대용량 시계열(TimescaleDB 확장: 시간 분할·압축·연속 집계)과 분석 쿼리(병렬 쿼리, 부분 인덱스, BRIN)에 유리. 서비스 조회 성능은 비슷. 데이터·엔티티가 없는 수집 시작 전이라 전환 비용이 가장 낮을 때 결정 |
 | **수집은 Python, API는 Kotlin** | 데이터 처리·분석 생태계는 Python, 서비스 API는 Spring |
 | **Redis 작업 큐**로 수집, Kafka는 선택 | 호출 제한이 있는 대량 TR 호출을 워커로 분산. 운영 부담을 줄이고 필요할 때 Kafka 도입 |
 | **상장폐지 종목 포함** | 빼면 백테스트 수익률이 부풀려짐 (생존자 편향) |
 | **정정공시를 버전으로 보관** | 당시 시장이 알던 숫자로 백테스트 (미래참조 편향 방지) |
 | **원주가만 저장, 수정주가는 계산** | 출처마다 수정 기준이 달라 원천을 오염시키지 않기 위해 |
 | **1분봉만 저장** | 상위 주기 봉은 1분봉에서 정확히 계산 가능. 중복 저장과 불일치 방지 |
-| MySQL `ENUM` 대신 **VARCHAR + CHECK** | 값 추가·순서 변경 시 대형 테이블 재작성 방지 |
+| DB `ENUM` 타입 대신 **VARCHAR + CHECK** | 값 추가·삭제가 마이그레이션 한 줄. Kotlin·Python enum과 같은 문자열로 맞춤 |
 | **LLM은 MCP 도구로만 데이터 접근** | 테이블 직접 SQL은 숫자 오류·미래참조 위험. 정해진 조회 도구만 열고, 답변의 숫자는 도구 결과에서만 가져오며 기준일·출처를 함께 표시 |
 | **MCP 먼저, A2A는 나중** | 챗봇이 데이터를 불러오는 데는 MCP로 충분. A2A는 에이전트가 여러 개로 늘어날 때 도입 |
 | **클라우드는 GCP, VM 1대로 시작** | 서울 리전으로 증권사 서버와 지연이 짧음. 개인 규모에서는 관리형 DB(Cloud SQL)·쿠버네티스보다 VM 1대 + Compose가 비용·운영 모두 단순 |
@@ -126,8 +126,7 @@ cp .env.example .env
 ```
 
 - `LS_APP_KEY`, `LS_APP_SECRET`: LS증권 Open API 키
-- `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`: `compose.yaml`이 읽어 MySQL 데이터베이스와 앱용 계정을 만듭니다
-- `MYSQL_ROOT_PASSWORD`: MySQL root 계정 비밀번호 (앱은 사용하지 않음)
+- `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`: `compose.yaml`이 읽어 PostgreSQL 데이터베이스와 앱용 계정을 만듭니다
 
 DB 계정은 볼륨이 처음 만들어질 때만 적용됩니다. 이후 `.env`의 비밀번호를 바꿔도 기존 DB에는 반영되지 않습니다.
 
@@ -139,7 +138,7 @@ Docker Desktop을 켠 뒤 프로젝트 루트에서 실행합니다.
 docker compose up -d
 ```
 
-데이터는 Docker 볼륨 `finminer_mysqldata`에 저장되어 컨테이너를 다시 만들어도 유지됩니다.
+데이터는 Docker 볼륨 `finminer_pgdata`에 저장되어 컨테이너를 다시 만들어도 유지됩니다.
 
 ### 3. 애플리케이션 실행
 
@@ -148,7 +147,7 @@ cd api
 ./gradlew bootRun
 ```
 
-- Spring Boot가 `compose.yaml`을 읽어 MySQL 컨테이너가 꺼져 있으면 자동으로 띄우고 접속합니다.
+- Spring Boot가 `compose.yaml`을 읽어 PostgreSQL 컨테이너가 꺼져 있으면 자동으로 띄우고 접속합니다.
 - 상태 확인: http://localhost:8080/actuator/health
 
 ## 데이터베이스 관리 규칙
@@ -162,22 +161,22 @@ cd api
 - JPA 엔티티와 테이블 구조가 다르면 앱이 시작되지 않습니다 (`ddl-auto=validate`).
 - DBeaver에서 테이블 구조를 직접 수정하지 않습니다.
 - ERD([docs/erd/erd.dbml](docs/erd/erd.dbml))를 먼저 고치고, 같은 변경을 마이그레이션 파일로 옮깁니다.
-- 고정된 값 목록(시장, 보고서 종류 등)은 MySQL `ENUM` 대신 **`VARCHAR` + `CHECK` 제약 + 코드 enum**으로 관리합니다. JPA는 `@Enumerated(EnumType.STRING)`만 씁니다.
+- 고정된 값 목록(시장, 보고서 종류 등)은 DB `ENUM` 타입 대신 **`VARCHAR` + `CHECK` 제약 + 코드 enum**으로 관리합니다. JPA는 `@Enumerated(EnumType.STRING)`만 씁니다.
 - 수집 데이터는 soft delete(`deleted_at`)를 쓰지 않습니다. 상장폐지 같은 변화는 상태 컬럼(`delisted_date`)으로 표현합니다.
 
 ## 배포 (예정)
 
-**GCP** 서울 리전(asia-northeast3)에 VM 1대를 두고, 로컬과 같은 `compose.yaml`로 MySQL·Redis·API·수집기를 함께 띄웁니다. 인프라는 `infra/`의 **Pulumi (Python)** 코드로 관리합니다. 첫 VM은 콘솔에서 만들었으며, #40에서 Pulumi 코드로 가져옵니다(`pulumi import`). 이후 변경은 코드로만 합니다.
+**GCP** 서울 리전(asia-northeast3)에 VM 1대를 두고, 로컬과 같은 `compose.yaml`로 PostgreSQL·Redis·API·수집기를 함께 띄웁니다. 인프라는 `infra/`의 **Pulumi (Python)** 코드로 관리합니다. 첫 VM은 콘솔에서 만들었으며, #40에서 Pulumi 코드로 가져옵니다(`pulumi import`). 이후 변경은 코드로만 합니다.
 
 | 구성 | 방향 |
 |---|---|
 | 서버 | Compute Engine `e2-standard-2` (vCPU 2, 메모리 8GB), 표준 VM (Spot 미사용: 장중 회수되면 실시간 수집이 끊김), Ubuntu 24.04 LTS |
 | 디스크 | pd-balanced 100GB로 시작, 1분봉 적재량에 맞춰 증설. 스냅샷 일정으로 매일 백업 |
-| 네트워크 | 전용 VPC. 방화벽은 기본 거부, MySQL·Redis 포트는 외부에 열지 않음 (컨테이너 내부 통신만) |
+| 네트워크 | 전용 VPC. 방화벽은 기본 거부, PostgreSQL·Redis 포트는 외부에 열지 않음 (컨테이너 내부 통신만) |
 | 접속 | SSH 포트 외부 미개방. IAP TCP 전달(`35.235.240.0/20`만 허용) + OS Login으로만 접속 |
 | 외부 호출 | 증권사·DART·공공데이터포털·네이버 호출은 고정 외부 IP 또는 Cloud NAT로 나감. 증권사의 IP 등록 요구 여부는 확인 필요 |
 | 권한 | VM 전용 서비스 계정에 필요한 권한만 부여 (기본 Compute 서비스 계정의 Editor 권한 사용 안 함) |
-| 백업 | MySQL 덤프를 매일 Cloud Storage(GCS) 버킷에 저장 (버전 관리·보존 정책) |
+| 백업 | PostgreSQL 덤프(`pg_dump`)를 매일 Cloud Storage(GCS) 버킷에 저장 (버전 관리·보존 정책) |
 | 공개 시 | 사용자 웹을 공개할 때 HTTPS 로드밸런서 + Cloud Armor 앞단 추가 |
 | 상태 관리 | Pulumi state는 GCS 버킷 또는 Pulumi Cloud |
 
@@ -227,7 +226,7 @@ finminer/
 ├── infra/                           # 클라우드 인프라 (Pulumi, Python) — 예정
 ├── docs/erd/                        # ERD (DBML, dbdiagram 레이아웃)
 ├── tr_cd/                           # 증권사 API 명세 자료 (TR 문서)
-├── compose.yaml                     # MySQL (+ Redis 예정), 모든 모듈 공용
+├── compose.yaml                     # PostgreSQL (+ Redis 예정), 모든 모듈 공용
 ├── .env                             # API 키, DB 비밀번호 (git 제외), 모든 모듈 공용
 ├── CLAUDE.md                        # Claude Code 작업 규칙
 └── .claude/                         # Claude Code 설정, 스킬

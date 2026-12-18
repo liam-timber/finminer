@@ -3,7 +3,7 @@
 // 제외: 무역 수출입(출처 미정), 뉴스, 해외 주식(출처 KIS, 설계 예정), 사용자(회원·관심종목) — 확정 후 추가
 
 Project finminer {
-  database_type: 'MySQL'
+  database_type: 'PostgreSQL'
   Note: '''
   설계 원칙
   1. 원천(raw)과 파생(derived)을 분리한다.
@@ -18,7 +18,9 @@ Project finminer {
      퀀트는 available_date, *_history 같은 "시점" 경로로 조회한다.
 
   물리 설계 메모
-  - Enum은 MySQL ENUM이 아니라 VARCHAR + CHECK 제약으로 구현. CHECK가 기준이고 Kotlin·Python enum을 맞춘다.
+  - DB: PostgreSQL 17 (#57). Enum은 DB ENUM 타입이 아니라 VARCHAR + CHECK 제약으로 구현. CHECK가 기준이고 Kotlin·Python enum을 맞춘다.
+  - 타입: 시각 timestamptz, 고정 길이 코드는 varchar + 길이 CHECK(char 미사용), JSON은 jsonb, PK는 IDENTITY. updated_at은 트리거로 갱신.
+  - 1분봉(minute_price)은 적재 시작 시 TimescaleDB hypertable·압축 검토.
   - 대용량 시계열(daily_*, minute_price, financial_item)은 물리 FK 제약을 걸지 않고 인덱스만 둔다.
     아래 ref는 관계 표시용이다. 기준 테이블(company, stock 등)은 FK를 건다.
   - 백필 시작: 재무는 DART 정형 데이터가 있는 2015년부터. 시세는 그 이전도 가능.
@@ -125,12 +127,12 @@ Enum run_status {
 
 Table company {
   id            int          [pk, increment]
-  corp_code     char(8)      [not null, unique, note: 'DART 고유번호']
+  corp_code     varchar(8)      [not null, unique, note: 'DART 고유번호']
   name          varchar(100) [not null, note: '현재 회사명']
   name_en       varchar(200)
-  fiscal_month  tinyint      [not null, default: 12, note: '결산월']
-  created_at    datetime     [not null]
-  updated_at    datetime     [not null]
+  fiscal_month  smallint      [not null, default: 12, note: '결산월']
+  created_at    timestamptz     [not null]
+  updated_at    timestamptz     [not null]
 
   Note: '''
   KOSPI·KOSDAQ에 상장된 적이 있는 회사 (상장폐지 회사 포함, 비상장 회사 제외).
@@ -141,8 +143,8 @@ Table company {
 Table stock {
   id               int          [pk, increment]
   company_id       int          [not null, ref: > company.id]
-  stock_code       char(6)      [not null, note: '단축코드 (005930)']
-  isin             char(12)     [not null, unique, note: '표준코드 (KR7005930003)']
+  stock_code       varchar(6)      [not null, note: '단축코드 (005930)']
+  isin             varchar(12)     [not null, unique, note: '표준코드 (KR7005930003)']
   name             varchar(100) [not null, note: '현재 종목명 (이력은 stock_history)']
   market           market       [not null, note: '현재 시장 (이력은 stock_history)']
   industry_id      int          [ref: > industry.id, note: '현재 업종']
@@ -150,13 +152,13 @@ Table stock {
   listed_date      date         [not null]
   delisted_date    date         [note: 'null = 상장 중']
   delisting_reason varchar(200) [note: '감사의견 거절, 합병, 자진 상장폐지 등']
-  created_at       datetime     [not null]
-  updated_at       datetime     [not null]
+  created_at       timestamptz     [not null]
+  updated_at       timestamptz     [not null]
 
   indexes {
     (stock_code, listed_date) [unique, note: '폐지된 종목코드 재사용 대비']
     stock_code
-    name [note: '검색은 ngram FULLTEXT 인덱스 (DDL에서 추가)']
+    name [note: '종목 검색은 앱 메모리에서 (초성·부분 일치, #21). DB 전문 검색 인덱스 없음']
   }
 
   Note: '''
@@ -216,7 +218,7 @@ Table daily_price {
   market_cap     bigint      [note: '시가총액(원)']
   listed_shares  bigint      [note: '상장주식수']
   source         data_source [not null]
-  collected_at   datetime    [not null]
+  collected_at   timestamptz    [not null]
 
   indexes {
     (stock_id, trade_date) [pk]
@@ -231,7 +233,7 @@ Table daily_price {
 
 Table minute_price {
   stock_id       int         [not null, ref: > stock.id]
-  bar_time       datetime    [not null, note: '분봉 시작 시각 (09:00 = 09:00:00~09:00:59)']
+  bar_time       timestamptz    [not null, note: '분봉 시작 시각 (09:00 = 09:00:00~09:00:59)']
   open_price     int         [not null]
   high_price     int         [not null]
   low_price      int         [not null]
@@ -257,7 +259,7 @@ Table minute_price {
 Table intraday_bar {
   stock_id       int      [not null, ref: > stock.id]
   interval_min   smallint [not null, note: '5, 10, 15, 30, 60, 120']
-  bar_time       datetime [not null, note: '봉 시작 시각']
+  bar_time       timestamptz [not null, note: '봉 시작 시각']
   open_price     int      [not null]
   high_price     int      [not null]
   low_price      int      [not null]
@@ -280,12 +282,12 @@ Table vi_event {
   id              bigint   [pk, increment]
   stock_id        int      [not null, ref: > stock.id]
   vi_type         vi_type  [not null]
-  triggered_at    datetime [not null, note: '발동 시각']
-  released_at     datetime [note: '해제 시각 (보통 2분 단일가 후)']
+  triggered_at    timestamptz [not null, note: '발동 시각']
+  released_at     timestamptz [note: '해제 시각 (보통 2분 단일가 후)']
   trigger_price   int      [note: '발동 가격']
   reference_price int      [note: '발동 기준 가격']
   source          data_source [not null]
-  created_at      datetime [not null]
+  created_at      timestamptz [not null]
 
   indexes {
     (stock_id, triggered_at, vi_type) [unique, note: '재접속 시 중복 방지 (멱등 upsert)']
@@ -336,12 +338,12 @@ Table daily_investor_trading {
 Table daily_valuation {
   stock_id        int           [not null, ref: > stock.id]
   trade_date      date          [not null]
-  eps             decimal(18,2)
-  per             decimal(12,2)
-  bps             decimal(18,2)
-  pbr             decimal(12,2)
-  dps             decimal(18,2)
-  dividend_yield  decimal(8,4)  [note: '%']
+  eps             numeric(18,2)
+  per             numeric(12,2)
+  bps             numeric(18,2)
+  pbr             numeric(12,2)
+  dps             numeric(18,2)
+  dividend_yield  numeric(8,4)  [note: '%']
   source          data_source   [not null]
 
   indexes {
@@ -367,10 +369,10 @@ Table market_index {
 Table index_daily {
   index_id       int           [not null, ref: > market_index.id]
   trade_date     date          [not null]
-  open_value     decimal(12,2)
-  high_value     decimal(12,2)
-  low_value      decimal(12,2)
-  close_value    decimal(12,2) [not null]
+  open_value     numeric(12,2)
+  high_value     numeric(12,2)
+  low_value      numeric(12,2)
+  close_value    numeric(12,2) [not null]
   volume         bigint
   trading_value  bigint
 
@@ -383,11 +385,11 @@ Table index_daily {
 
 Table index_minute {
   index_id       int           [not null, ref: > market_index.id]
-  bar_time       datetime      [not null]
-  open_value     decimal(12,2) [not null]
-  high_value     decimal(12,2) [not null]
-  low_value      decimal(12,2) [not null]
-  close_value    decimal(12,2) [not null]
+  bar_time       timestamptz      [not null]
+  open_value     numeric(12,2) [not null]
+  high_value     numeric(12,2) [not null]
+  low_value      numeric(12,2) [not null]
+  close_value    numeric(12,2) [not null]
   volume         bigint
   trading_value  bigint
 
@@ -419,7 +421,7 @@ Table index_constituent {
 
 Table disclosure {
   id             bigint       [pk, increment]
-  rcept_no       char(14)     [not null, unique, note: 'DART 접수번호']
+  rcept_no       varchar(14)     [not null, unique, note: 'DART 접수번호']
   company_id     int          [not null, ref: > company.id]
   report_name    varchar(300) [not null]
   category       varchar(30)  [note: 'PERIODIC, DIVIDEND, CORPORATE_ACTION, DESIGNATION, OTHER → 후속 수집 라우팅']
@@ -428,7 +430,7 @@ Table disclosure {
   available_date date         [not null, note: '시장 반영 거래일 = rcept_date 다음 거래일 (장중·장후 공시를 보수적으로 처리)']
   is_correction  boolean      [not null, default: false, note: '정정공시 여부']
   remark         varchar(20)  [note: 'DART rm (유·코·채·연·정 등)']
-  created_at     datetime     [not null]
+  created_at     timestamptz     [not null]
 
   indexes {
     (company_id, rcept_date)
@@ -450,11 +452,11 @@ Table corporate_event {
   announced_date  date                 [note: '공시일 (PIT 기준)']
   record_date     date                 [note: '기준일']
   ex_date         date                 [not null, note: '권리락일·변경상장일 등 가격이 바뀌는 날']
-  ratio           decimal(20,10)       [note: '분할·병합·증자 비율 원본 값']
-  adjust_factor   decimal(20,10)       [note: 'ex_date 이전 가격에 곱할 수정 계수 (ratio 또는 기준가로 계산)']
+  ratio           numeric(20,10)       [note: '분할·병합·증자 비율 원본 값']
+  adjust_factor   numeric(20,10)       [note: 'ex_date 이전 가격에 곱할 수정 계수 (ratio 또는 기준가로 계산)']
   disclosure_id   bigint               [ref: > disclosure.id]
   description     varchar(500)
-  created_at      datetime             [not null]
+  created_at      timestamptz             [not null]
 
   indexes {
     (stock_id, event_type, ex_date) [unique, note: '멱등 upsert']
@@ -474,12 +476,12 @@ Table dividend {
   record_date         date          [not null, note: '배당 기준일 (12/31 고정 아님)']
   ex_dividend_date    date          [note: '배당락일 = 기준일 직전 거래일']
   payment_date        date          [note: '지급(예정)일']
-  dividend_per_share  decimal(15,2) [not null, note: '주당 배당금(원) 또는 주식배당 주수']
-  dividend_yield      decimal(8,4)  [note: '시가배당률(%)']
+  dividend_per_share  numeric(15,2) [not null, note: '주당 배당금(원) 또는 주식배당 주수']
+  dividend_yield      numeric(8,4)  [note: '시가배당률(%)']
   disclosure_id       bigint        [ref: > disclosure.id, note: '배당결정 공시']
   source              data_source   [not null]
-  created_at          datetime      [not null]
-  updated_at          datetime      [not null]
+  created_at          timestamptz      [not null]
+  updated_at          timestamptz      [not null]
 
   indexes {
     (stock_id, record_date, dividend_kind, dividend_type) [unique]
@@ -500,7 +502,7 @@ Table stock_designation {
   end_date          date             [note: 'null = 지정 중']
   reason            varchar(300)
   disclosure_id     bigint           [ref: > disclosure.id]
-  created_at        datetime         [not null]
+  created_at        timestamptz         [not null]
 
   indexes {
     (stock_id, start_date)
@@ -525,8 +527,8 @@ Table financial_report {
   disclosure_id   bigint      [not null, ref: > disclosure.id, note: '이 버전의 공시 (원본 또는 정정본)']
   available_date  date        [not null, note: '= disclosure.available_date. 이 날부터 시장이 알 수 있음']
   is_latest       boolean     [not null, note: '같은 보고서 중 최신 정정본 여부']
-  currency        char(3)     [not null, default: 'KRW']
-  collected_at    datetime    [not null]
+  currency        varchar(3)     [not null, default: 'KRW']
+  collected_at    timestamptz    [not null]
 
   indexes {
     (company_id, fiscal_year, report_code, fs_div, disclosure_id) [unique]
@@ -557,8 +559,8 @@ Table financial_item {
   id                   bigint        [pk, increment]
   financial_report_id  bigint        [not null, ref: > financial_report.id]
   fs_account_id        int           [not null, ref: > fs_account.id]
-  amount               decimal(24,2) [note: '당기 금액 (분기·반기 손익은 3개월 값)']
-  cumulative_amount    decimal(24,2) [note: '당기 누적 금액']
+  amount               numeric(24,2) [note: '당기 금액 (분기·반기 손익은 3개월 값)']
+  cumulative_amount    numeric(24,2) [note: '당기 누적 금액']
   ord                  int           [note: 'DART 표시 순서']
 
   indexes {
@@ -594,31 +596,31 @@ Table financial_metric {
   financial_report_id     bigint        [pk, ref: - financial_report.id, note: '보고서 버전과 1:1']
   company_id              int           [not null, ref: > company.id]
   fiscal_year             smallint      [not null]
-  fiscal_quarter          tinyint       [not null, note: 'Q1→1, H1→2, Q3→3, ANNUAL→4']
+  fiscal_quarter          smallint       [not null, note: 'Q1→1, H1→2, Q3→3, ANNUAL→4']
   fs_div                  fs_div        [not null]
   available_date          date          [not null]
   is_latest               boolean       [not null]
 
-  revenue                 decimal(24,2) [note: '매출액']
-  cost_of_sales           decimal(24,2) [note: '매출원가']
-  gross_profit            decimal(24,2) [note: '매출총이익']
-  sga                     decimal(24,2) [note: '판매비와관리비']
-  operating_income        decimal(24,2) [note: '영업이익']
-  pretax_income           decimal(24,2) [note: '법인세차감전순이익']
-  net_income              decimal(24,2) [note: '당기순이익']
-  net_income_controlling  decimal(24,2) [note: '지배주주 순이익']
-  total_assets            decimal(24,2) [note: '자산총계']
-  current_assets          decimal(24,2) [note: '유동자산']
-  cash_and_equivalents    decimal(24,2) [note: '현금및현금성자산']
-  total_liabilities       decimal(24,2) [note: '부채총계']
-  current_liabilities     decimal(24,2) [note: '유동부채']
-  total_equity            decimal(24,2) [note: '자본총계']
-  equity_controlling      decimal(24,2) [note: '지배주주 자본']
-  operating_cash_flow     decimal(24,2) [note: '영업활동현금흐름']
-  investing_cash_flow     decimal(24,2) [note: '투자활동현금흐름']
-  financing_cash_flow     decimal(24,2) [note: '재무활동현금흐름']
-  capex                   decimal(24,2) [note: '유형자산 취득']
-  calculated_at           datetime      [not null]
+  revenue                 numeric(24,2) [note: '매출액']
+  cost_of_sales           numeric(24,2) [note: '매출원가']
+  gross_profit            numeric(24,2) [note: '매출총이익']
+  sga                     numeric(24,2) [note: '판매비와관리비']
+  operating_income        numeric(24,2) [note: '영업이익']
+  pretax_income           numeric(24,2) [note: '법인세차감전순이익']
+  net_income              numeric(24,2) [note: '당기순이익']
+  net_income_controlling  numeric(24,2) [note: '지배주주 순이익']
+  total_assets            numeric(24,2) [note: '자산총계']
+  current_assets          numeric(24,2) [note: '유동자산']
+  cash_and_equivalents    numeric(24,2) [note: '현금및현금성자산']
+  total_liabilities       numeric(24,2) [note: '부채총계']
+  current_liabilities     numeric(24,2) [note: '유동부채']
+  total_equity            numeric(24,2) [note: '자본총계']
+  equity_controlling      numeric(24,2) [note: '지배주주 자본']
+  operating_cash_flow     numeric(24,2) [note: '영업활동현금흐름']
+  investing_cash_flow     numeric(24,2) [note: '투자활동현금흐름']
+  financing_cash_flow     numeric(24,2) [note: '재무활동현금흐름']
+  capex                   numeric(24,2) [note: '유형자산 취득']
+  calculated_at           timestamptz      [not null]
 
   indexes {
     (company_id, fs_div, fiscal_year, fiscal_quarter, is_latest)
@@ -638,14 +640,14 @@ Table financial_metric {
 Table daily_price_adjusted {
   stock_id            int            [not null, ref: > stock.id]
   trade_date          date           [not null]
-  adjust_factor       decimal(20,10) [not null, note: '누적 수정 계수 (최신일 = 1)']
-  adj_open            decimal(18,4)
-  adj_high            decimal(18,4)
-  adj_low             decimal(18,4)
-  adj_close           decimal(18,4)  [not null]
+  adjust_factor       numeric(20,10) [not null, note: '누적 수정 계수 (최신일 = 1)']
+  adj_open            numeric(18,4)
+  adj_high            numeric(18,4)
+  adj_low             numeric(18,4)
+  adj_close           numeric(18,4)  [not null]
   adj_volume          bigint
-  total_return_index  decimal(24,10) [not null, note: '현금배당 재투자 가정 누적 수익 지수 (상장일 = 1)']
-  calculated_at       datetime       [not null]
+  total_return_index  numeric(24,10) [not null, note: '현금배당 재투자 가정 누적 수익 지수 (상장일 = 1)']
+  calculated_at       timestamptz       [not null]
 
   indexes {
     (stock_id, trade_date) [pk]
@@ -664,12 +666,12 @@ Table collection_run {
   id             bigint      [pk, increment]
   job_name       varchar(50) [not null, note: 'DAILY_PRICE, DISCLOSURE, FINANCIAL, DIVIDEND, BACKFILL_PRICE ...']
   target_date    date        [note: '수집 대상 일자 (백필은 시작일)']
-  params         json        [note: '종목 범위, 기간 등 실행 조건']
+  params         jsonb        [note: '종목 범위, 기간 등 실행 조건']
   status         run_status  [not null]
   total_count    int
   success_count  int
-  started_at     datetime    [not null]
-  finished_at    datetime
+  started_at     timestamptz    [not null]
+  finished_at    timestamptz
   error_message  text
 
   indexes {
@@ -687,8 +689,8 @@ Table collection_failure {
   error_code     varchar(50)
   error_message  text
   retry_count    int          [not null, default: 0]
-  resolved_at    datetime     [note: 'null = 미해결. 재수집 성공 시 기록']
-  created_at     datetime     [not null]
+  resolved_at    timestamptz     [note: 'null = 미해결. 재수집 성공 시 기록']
+  created_at     timestamptz     [not null]
 
   indexes {
     (run_id)
