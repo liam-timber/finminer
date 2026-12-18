@@ -17,7 +17,6 @@ finminer GCP 인프라를 Pulumi(Python)로 관리합니다. 2026-12-18 콘솔�
 - **VM 안의 설정** (Docker, `/mnt/data` 마운트, liam 계정, cron 백업): 절차는 #41.
 - **알림 채널(이메일)**: 개인정보라 ID만 참조.
 - **state 버킷** `finminer-pulumi-state`: 이 스택의 state가 들어 있어 스스로 관리하지 않음.
-- `default` 네트워크.
 
 ## 준비
 
@@ -44,6 +43,10 @@ pulumi stack select dev
 2. `pulumi preview --diff`로 무엇이 바뀌는지 확인하고 결과를 PR에 붙입니다.
    - **replace(교체)**가 나오면 멈추고 다시 봅니다. VM·디스크 교체는 데이터 유실로 이어질 수 있습니다.
 3. merge 후 `pulumi up`. (#42에서 GitHub Actions로 자동화 예정)
+
+## 정리 기록
+
+- 2026-12-18: 쓰지 않는 `default` 네트워크와 방화벽 규칙 4개(0.0.0.0/0 SSH·RDP 포함)를 `gcloud`로 삭제. Pulumi 관리 대상이 아니던 기본 리소스라 일회성으로 정리 (#40).
 
 ## 안전장치
 
