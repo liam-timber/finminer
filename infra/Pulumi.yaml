@@ -1,0 +1,12 @@
+name: finminer-infra
+description: finminer GCP 인프라 (네트워크, VM, 디스크, 백업, 알림)
+runtime:
+  name: python
+  options:
+    toolchain: uv
+    virtualenv: .venv
+config:
+  gcp:region:
+    value: asia-northeast3
+  gcp:zone:
+    value: asia-northeast3-c

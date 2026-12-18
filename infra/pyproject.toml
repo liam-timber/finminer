@@ -1,0 +1,12 @@
+[project]
+name = "finminer-infra"
+version = "0.1.0"
+description = "finminer GCP 인프라 (Pulumi)"
+requires-python = ">=3.11"
+dependencies = [
+    "pulumi>=3.0.0,<4.0.0",
+    "pulumi-gcp>=9.0.0,<10.0.0",
+]
+
+[tool.uv]
+package = false

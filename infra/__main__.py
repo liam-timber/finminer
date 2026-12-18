@@ -1,0 +1,325 @@
+"""finminer GCP 인프라.
+
+2026-12-18 콘솔로 만든 리소스를 `pulumi import`로 가져온 뒤 정리한 코드다 (#40).
+이후 변경은 콘솔이 아니라 이 코드로 한다.
+
+- 프로젝트 ID, 알림 채널 ID는 스택 설정(Pulumi.<stack>.yaml, git 제외)에 둔다. 저장소가 공개이기 때문.
+- 모든 리소스는 protect=True. 삭제하려면 코드에서 protect를 먼저 풀어야 한다.
+- VM 안의 설정(Docker, fstab, cron 백업)은 Pulumi가 관리하지 않는다. 절차는 #41.
+"""
+
+import pulumi
+import pulumi_gcp as gcp
+
+gcp_config = pulumi.Config("gcp")
+config = pulumi.Config()
+
+project = gcp_config.require("project")
+region = gcp_config.require("region")
+zone = gcp_config.require("zone")
+alert_channel_id = config.require("alertChannelId")
+
+protect = pulumi.ResourceOptions(protect=True)
+
+
+def protected(**kwargs) -> pulumi.ResourceOptions:
+    return pulumi.ResourceOptions(protect=True, **kwargs)
+
+
+# ───────────────────────── 네트워크 ─────────────────────────
+
+vpc = gcp.compute.Network(
+    "finminer-vpc",
+    name="finminer-vpc",
+    description="finminer 전용 네트워크",
+    auto_create_subnetworks=False,
+    routing_mode="REGIONAL",
+    mtu=1460,
+    bgp_best_path_selection_mode="LEGACY",
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+subnet = gcp.compute.Subnetwork(
+    "finminer-seoul",
+    name="finminer-seoul",
+    network=vpc.self_link,
+    region=region,
+    ip_cidr_range="10.10.0.0/24",
+    purpose="PRIVATE",
+    stack_type="IPV4_ONLY",
+    private_ipv6_google_access="DISABLE_GOOGLE_ACCESS",
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+# 이 VPC의 유일한 인그레스 허용 규칙: IAP 대역에서 오는 SSH만
+iap_ssh = gcp.compute.Firewall(
+    "finminer-allow-iap-ssh",
+    name="finminer-allow-iap-ssh",
+    description="IAP  터널을 통한 SSH만 허용",
+    network=vpc.self_link,
+    direction="INGRESS",
+    source_ranges=["35.235.240.0/20"],
+    target_tags=["finminer"],
+    allows=[{"protocol": "tcp", "ports": ["22"]}],
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+router = gcp.compute.Router(
+    "finminer-router",
+    name="finminer-router",
+    description="finminer-router",
+    network=vpc.self_link,
+    region=region,
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+# VM에는 외부 IP가 없다. 밖으로 나가는 호출은 이 고정 IP로 나간다 (증권사 IP 등록 대비)
+egress_ip = gcp.compute.Address(
+    "finminer-egress-ip",
+    name="finminer-egress-ip",
+    region=region,
+    network_tier="PREMIUM",
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+nat = gcp.compute.RouterNat(
+    "finminer-nat",
+    name="finminer-nat",
+    router=router.name,
+    region=region,
+    nat_ip_allocate_option="MANUAL_ONLY",
+    nat_ips=[egress_ip.self_link],
+    source_subnetwork_ip_ranges_to_nat="ALL_SUBNETWORKS_ALL_IP_RANGES",
+    endpoint_types=["ENDPOINT_TYPE_VM"],
+    log_config={"enable": True, "filter": "ERRORS_ONLY"},
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+# ───────────────────────── 권한 ─────────────────────────
+
+vm_sa = gcp.serviceaccount.Account(
+    "finminer-vm",
+    account_id="finminer-vm",
+    display_name="finminer-vm",
+    description="finmiver VM 실행용",
+    deletion_policy="DELETE",
+    opts=protect,
+)
+vm_sa_member = pulumi.Output.concat("serviceAccount:", vm_sa.email)
+
+for name, role in [
+    ("finminer-vm-log-writer", "roles/logging.logWriter"),
+    ("finminer-vm-metric-writer", "roles/monitoring.metricWriter"),
+]:
+    gcp.projects.IAMMember(name, project=project, role=role, member=vm_sa_member, opts=protect)
+
+# ───────────────────────── 스냅샷 일정 ─────────────────────────
+
+# 데이터 디스크용. 콘솔에서 고른 값 그대로: 21:00 UTC(= 06:00 KST), 멀티 리전 asia 저장
+daily_snapshot = gcp.compute.ResourcePolicy(
+    "finminer-daily",
+    name="finminer-daily",
+    region=region,
+    snapshot_schedule_policy={
+        "schedule": {"daily_schedule": {"days_in_cycle": 1, "start_time": "21:00"}},
+        "retention_policy": {"max_retention_days": 7},
+        "snapshot_properties": {"guest_flush": True, "storage_locations": "asia"},
+    },
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+# 부팅 디스크용. VM 생성 시 콘솔이 자동으로 붙인 기본 일정: 20:00 UTC(= 05:00 KST), 14일
+boot_snapshot = gcp.compute.ResourcePolicy(
+    "default-schedule-1",
+    name="default-schedule-1",
+    region=region,
+    snapshot_schedule_policy={
+        "schedule": {"daily_schedule": {"days_in_cycle": 1, "start_time": "20:00"}},
+        "retention_policy": {"max_retention_days": 14},
+        "snapshot_properties": {"guest_flush": False},
+    },
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+# ───────────────────────── 디스크·VM ─────────────────────────
+
+UBUNTU_IMAGE = (
+    "https://www.googleapis.com/compute/beta/projects/ubuntu-os-cloud/global/images/"
+    "ubuntu-2404-noble-amd64-v20261217"
+)
+BOOT_GUEST_OS_FEATURES = [
+    "GVNIC", "IDPF", "SEV_CAPABLE", "SEV_LIVE_MIGRATABLE", "SEV_LIVE_MIGRATABLE_V2",
+    "SEV_SNP_CAPABLE", "SNP_SVSM_CAPABLE", "SUSPEND_SAFE_FPR", "TDX_CAPABLE",
+    "UEFI_COMPATIBLE", "VIRTIO_SCSI_MULTIQUEUE",
+]
+
+boot_disk = gcp.compute.Disk(
+    "boot-disk",
+    name="finminer-dev",
+    zone=zone,
+    type="pd-balanced",
+    size=30,
+    image=UBUNTU_IMAGE,
+    licenses=["https://www.googleapis.com/compute/v1/projects/ubuntu-os-cloud/global/licenses/ubuntu-2404-lts"],
+    guest_os_features=[{"type": t} for t in BOOT_GUEST_OS_FEATURES],
+    physical_block_size_bytes=4096,
+    resource_policies=[boot_snapshot.self_link],
+    deletion_policy="DELETE",
+    # 이미지가 바뀌면 디스크가 교체(삭제 후 재생성)되므로 이미지 변경은 무시
+    opts=protected(ignore_changes=["image"]),
+)
+
+# PostgreSQL·Docker 데이터 (VM에서 /mnt/data). 1분봉 적재 전 증설 필요
+data_disk = gcp.compute.Disk(
+    "data-disk",
+    name="data-disk",
+    zone=zone,
+    type="pd-balanced",
+    size=30,
+    physical_block_size_bytes=4096,
+    resource_policies=[daily_snapshot.self_link],
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+gcp.compute.DiskResourcePolicyAttachment(
+    "data-disk-finminer-daily",
+    disk=data_disk.name,
+    name=daily_snapshot.name,
+    zone=zone,
+    deletion_policy="DELETE",
+    opts=protect,
+)
+gcp.compute.DiskResourcePolicyAttachment(
+    "boot-disk-default-schedule",
+    disk=boot_disk.name,
+    name=boot_snapshot.name,
+    zone=zone,
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+vm = gcp.compute.Instance(
+    "finminer-dev",
+    name="finminer-dev",
+    zone=zone,
+    machine_type="e2-standard-4",
+    tags=["finminer"],
+    boot_disk={
+        "device_name": "finminer-dev",
+        "source": boot_disk.self_link,
+        "guest_os_features": [
+            "VIRTIO_SCSI_MULTIQUEUE", "SEV_CAPABLE", "SEV_SNP_CAPABLE", "SEV_LIVE_MIGRATABLE",
+            "SEV_LIVE_MIGRATABLE_V2", "SNP_SVSM_CAPABLE", "IDPF", "TDX_CAPABLE",
+            "SUSPEND_SAFE_FPR", "UEFI_COMPATIBLE", "GVNIC",
+        ],
+        "initialize_params": {
+            "architecture": "X86_64",
+            "image": UBUNTU_IMAGE,
+            "size": 30,
+            "type": "pd-balanced",
+        },
+    },
+    attached_disks=[{"device_name": "data-disk", "source": data_disk.self_link}],
+    # 외부 IP 없음 (access_configs 없음). 외부 호출은 Cloud NAT
+    network_interfaces=[{
+        "network": vpc.self_link,
+        "subnetwork": subnet.self_link,
+        "subnetwork_project": project,
+        "stack_type": "IPV4_ONLY",
+    }],
+    metadata={"enable-oslogin": "TRUE", "enable-osconfig": "TRUE"},
+    service_account={
+        "email": vm_sa.email,
+        "scopes": ["https://www.googleapis.com/auth/cloud-platform"],
+    },
+    scheduling={"provisioning_model": "STANDARD", "on_host_maintenance": "MIGRATE"},
+    shielded_instance_config={"enable_secure_boot": True},
+    reservation_affinity={"type": "ANY_RESERVATION"},
+    key_revocation_action_type="NONE",
+    deletion_protection=True,
+    deletion_policy="DELETE",
+    # 부팅 이미지 변경은 VM 교체를 일으키므로 무시
+    opts=protected(ignore_changes=["bootDisk.initializeParams.image"]),
+)
+
+# ───────────────────────── 백업 버킷 ─────────────────────────
+
+backup_bucket = gcp.storage.Bucket(
+    "finminer-backup-bucket",
+    name="finminer-backup-bucket",
+    location="ASIA-NORTHEAST3",
+    uniform_bucket_level_access=True,
+    public_access_prevention="enforced",
+    hierarchical_namespace={"enabled": False},
+    lifecycle_rules=[{
+        "action": {"type": "Delete"},
+        "condition": {"age": 30, "with_state": "ANY"},
+    }],
+    encryption={
+        "customer_managed_encryption_enforcement_config": {"restriction_mode": "NotRestricted"},
+        "customer_supplied_encryption_enforcement_config": {"restriction_mode": "FullyRestricted"},
+        "google_managed_encryption_enforcement_config": {"restriction_mode": "NotRestricted"},
+    },
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+# VM은 올리기·읽기만. 삭제·덮어쓰기 권한 없음.
+# objectViewer는 `gcloud storage cp`가 업로드 전에 조회(get)를 하기 때문에 필요
+for name, role in [
+    ("backup-object-creator", "roles/storage.objectCreator"),
+    ("backup-object-viewer", "roles/storage.objectViewer"),
+]:
+    gcp.storage.BucketIAMMember(
+        name,
+        bucket=pulumi.Output.concat("b/", backup_bucket.name),
+        role=role,
+        member=vm_sa_member,
+        opts=protect,
+    )
+
+# ───────────────────────── 알림 ─────────────────────────
+
+# 알림 채널(이메일)은 개인정보라 코드로 관리하지 않고 ID만 참조한다
+alert_channel = f"projects/{project}/notificationChannels/{alert_channel_id}"
+
+gcp.monitoring.AlertPolicy(
+    "data-disk-usage-alert",
+    display_name="finminer-disk-overlfow(70%)",
+    combiner="OR",
+    conditions=[{
+        "display_name": "VM Instance - Disk utilization",
+        "condition_threshold": {
+            "filter": (
+                'resource.type = "gce_instance" AND '
+                'metric.type = "agent.googleapis.com/disk/percent_used" AND '
+                '(metric.labels.device = "/dev/sdb" AND metric.labels.state = "used")'
+            ),
+            "aggregations": [{"alignment_period": "300s", "per_series_aligner": "ALIGN_MEAN"}],
+            "comparison": "COMPARISON_GT",
+            "threshold_value": 70.0,
+            "duration": "300s",
+            "trigger": {"count": 1},
+        },
+    }],
+    alert_strategy={"notification_prompts": ["OPENED"]},
+    documentation={
+        "subject": "finminer-disk-overlfow(70%)",
+        "content": "데이터 디스크 증설 : 콘솔에서 크기 변경 후 sudo resize2fs /dev/sdb",
+    },
+    notification_channels=[alert_channel],
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+pulumi.export("vm_name", vm.name)
+pulumi.export("egress_ip", egress_ip.address)

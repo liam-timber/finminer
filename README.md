@@ -80,15 +80,15 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | 데이터베이스 | PostgreSQL 17 (Docker) | 구성됨 |
 | DB 마이그레이션 | Flyway | 구성됨 |
 | 빌드 | Gradle (Kotlin DSL) | 구성됨 |
-| 수집기 | Python | 예정 |
+| 수집기 | Python 3.14 (uv) | 예정 |
 | 큐·캐시 | Redis | 예정 |
 | 이벤트 스트리밍 | Kafka | 선택 |
 | 사용자 웹 | 미정 (`web/`) | 예정 |
 | 백오피스 | React + TypeScript (Vite), 별도 저장소 | 예정 |
 | 차트 | TradingView Lightweight Charts | 예정 |
 | LLM · 에이전트 | MCP 서버 (데이터 조회 도구), A2A (다중 에이전트, 선택) | 예정 |
-| 클라우드 | GCP (서울 리전 asia-northeast3), Compute Engine VM + Docker Compose | 준비 중 |
-| 인프라 (IaC) | Pulumi (Python) | 예정 |
+| 클라우드 | GCP (서울 리전 asia-northeast3), Compute Engine VM + Docker Compose | 구성됨 |
+| 인프라 (IaC) | Pulumi (Python), state는 GCS | 구성됨 |
 
 ## 주요 결정
 
@@ -114,6 +114,7 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 
 - JDK 21 이상
 - Docker Desktop
+- uv (Python 모듈 `collector/`, `research/`, `infra/`의 의존성·Python 버전 관리): `brew install uv`
 - IDE: IntelliJ IDEA 권장 (Kotlin·Spring). Python·프론트·DBML은 VS Code도 무방
 - (선택) DBeaver 등 DB 클라이언트
 
@@ -164,21 +165,21 @@ cd api
 - 고정된 값 목록(시장, 보고서 종류 등)은 DB `ENUM` 타입 대신 **`VARCHAR` + `CHECK` 제약 + 코드 enum**으로 관리합니다. JPA는 `@Enumerated(EnumType.STRING)`만 씁니다.
 - 수집 데이터는 soft delete(`deleted_at`)를 쓰지 않습니다. 상장폐지 같은 변화는 상태 컬럼(`delisted_date`)으로 표현합니다.
 
-## 배포 (예정)
+## 배포
 
-**GCP** 서울 리전(asia-northeast3)에 VM 1대를 두고, 로컬과 같은 `compose.yaml`로 PostgreSQL·Redis·API·수집기를 함께 띄웁니다. 인프라는 `infra/`의 **Pulumi (Python)** 코드로 관리합니다. 첫 VM은 콘솔에서 만들었으며, #40에서 Pulumi 코드로 가져옵니다(`pulumi import`). 이후 변경은 코드로만 합니다.
+**GCP** 서울 리전(asia-northeast3)에 VM 1대를 두고, 로컬과 같은 `compose.yaml`로 PostgreSQL·Redis·API·수집기를 함께 띄웁니다. 인프라는 `infra/`의 **Pulumi (Python)** 코드로 관리합니다. 콘솔로 먼저 만든 리소스는 #40에서 `pulumi import`로 가져왔고, 이후 변경은 코드로만 합니다. 사용법은 [infra/README.md](infra/README.md).
 
 | 구성 | 방향 |
 |---|---|
-| 서버 | Compute Engine `e2-standard-2` (vCPU 2, 메모리 8GB), 표준 VM (Spot 미사용: 장중 회수되면 실시간 수집이 끊김), Ubuntu 24.04 LTS |
-| 디스크 | pd-balanced 100GB로 시작, 1분봉 적재량에 맞춰 증설. 스냅샷 일정으로 매일 백업 |
+| 서버 | Compute Engine `finminer-dev`: `e2-standard-4` (vCPU 4, 메모리 16GB), 표준 VM, asia-northeast3-c, Ubuntu 24.04 LTS |
+| 디스크 | pd-balanced 부팅 30GB + 데이터 30GB 분리(`/mnt/data`, Docker 데이터 위치). 사용률 70% 알림, 1분봉 적재 전 증설 |
 | 네트워크 | 전용 VPC. 방화벽은 기본 거부, PostgreSQL·Redis 포트는 외부에 열지 않음 (컨테이너 내부 통신만) |
 | 접속 | SSH 포트 외부 미개방. IAP TCP 전달(`35.235.240.0/20`만 허용) + OS Login으로만 접속 |
-| 외부 호출 | 증권사·DART·공공데이터포털·네이버 호출은 고정 외부 IP 또는 Cloud NAT로 나감. 증권사의 IP 등록 요구 여부는 확인 필요 |
+| 외부 호출 | VM에 외부 IP 없음. 증권사·DART·공공데이터포털·네이버 호출은 Cloud NAT의 고정 출구 IP로 나감. 증권사의 IP 등록 요구 여부는 확인 필요 |
 | 권한 | VM 전용 서비스 계정에 필요한 권한만 부여 (기본 Compute 서비스 계정의 Editor 권한 사용 안 함) |
-| 백업 | PostgreSQL 덤프(`pg_dump`)를 매일 Cloud Storage(GCS) 버킷에 저장 (버전 관리·보존 정책) |
+| 백업 | 매일 `pg_dump` → GCS 버킷(30일, VM은 삭제 권한 없음) + 디스크 스냅샷. 실시간 수집 전 WAL 아카이빙 추가 예정 |
 | 공개 시 | 사용자 웹을 공개할 때 HTTPS 로드밸런서 + Cloud Armor 앞단 추가 |
-| 상태 관리 | Pulumi state는 GCS 버킷 또는 Pulumi Cloud |
+| 상태 관리 | Pulumi state는 GCS 버킷 (버전 관리) |
 
 - 증권사 시세를 클라우드 서버에서 받는 것이 약관상 허용되는지 먼저 확인합니다.
 - Billing 예산 알림을 설정해 비용 급증을 막습니다.
@@ -219,11 +220,11 @@ finminer/
 │       │       ├── application.properties
 │       │       └── db/migration/    # Flyway SQL 파일 (스키마의 기준)
 │       └── test/kotlin/com/finminer/
-├── collector/                       # 수집기 (Python) — 예정
-├── research/                        # 분석·백테스트 (Python) — 예정
+├── collector/                       # 수집기 (Python, uv) — 예정
+├── research/                        # 분석·백테스트 (Python, uv) — 예정
 ├── web/                             # 사용자 웹 — 예정
 ├── agent/                           # LLM 에이전트 (Python) — 예정, MCP 서버는 api/에 둠
-├── infra/                           # 클라우드 인프라 (Pulumi, Python) — 예정
+├── infra/                           # 클라우드 인프라 (Pulumi, Python, uv)
 ├── docs/erd/                        # ERD (DBML, dbdiagram 레이아웃)
 ├── tr_cd/                           # 증권사 API 명세 자료 (TR 문서)
 ├── compose.yaml                     # PostgreSQL (+ Redis 예정), 모든 모듈 공용
