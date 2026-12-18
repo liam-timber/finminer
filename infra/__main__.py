@@ -46,6 +46,8 @@ subnet = gcp.compute.Subnetwork(
     network=vpc.self_link,
     region=region,
     ip_cidr_range="10.10.0.0/24",
+    # 외부 IP 없는 VM이 NAT를 거치지 않고 구글 API(GCS 백업, 로그, 모니터링)에 접근
+    private_ip_google_access=True,
     purpose="PRIVATE",
     stack_type="IPV4_ONLY",
     private_ipv6_google_access="DISABLE_GOOGLE_ACCESS",
@@ -292,33 +294,55 @@ for name, role in [
 # 알림 채널(이메일)은 개인정보라 코드로 관리하지 않고 ID만 참조한다
 alert_channel = f"projects/{project}/notificationChannels/{alert_channel_id}"
 
-gcp.monitoring.AlertPolicy(
+
+def disk_usage_alert(resource_name: str, display_name: str, device: str, threshold: float, doc: str):
+    """Ops Agent 디스크 사용률(%)이 5분 평균으로 threshold를 넘으면 이메일 알림."""
+    return gcp.monitoring.AlertPolicy(
+        resource_name,
+        display_name=display_name,
+        combiner="OR",
+        conditions=[{
+            "display_name": "VM Instance - Disk utilization",
+            "condition_threshold": {
+                "filter": (
+                    'resource.type = "gce_instance" AND '
+                    'metric.type = "agent.googleapis.com/disk/percent_used" AND '
+                    f'(metric.labels.device = "{device}" AND metric.labels.state = "used")'
+                ),
+                "aggregations": [{"alignment_period": "300s", "per_series_aligner": "ALIGN_MEAN"}],
+                "comparison": "COMPARISON_GT",
+                "threshold_value": threshold,
+                "duration": "300s",
+                "trigger": {"count": 1},
+            },
+        }],
+        alert_strategy={"notification_prompts": ["OPENED"]},
+        documentation={"subject": display_name, "content": doc},
+        notification_channels=[alert_channel],
+        deletion_policy="DELETE",
+        opts=protect,
+    )
+
+
+# 데이터 디스크(/mnt/data): PostgreSQL·Docker. 차면 DB 쓰기가 멈춘다
+disk_usage_alert(
     "data-disk-usage-alert",
     display_name="finminer-disk-overlfow(70%)",
-    combiner="OR",
-    conditions=[{
-        "display_name": "VM Instance - Disk utilization",
-        "condition_threshold": {
-            "filter": (
-                'resource.type = "gce_instance" AND '
-                'metric.type = "agent.googleapis.com/disk/percent_used" AND '
-                '(metric.labels.device = "/dev/sdb" AND metric.labels.state = "used")'
-            ),
-            "aggregations": [{"alignment_period": "300s", "per_series_aligner": "ALIGN_MEAN"}],
-            "comparison": "COMPARISON_GT",
-            "threshold_value": 70.0,
-            "duration": "300s",
-            "trigger": {"count": 1},
-        },
-    }],
-    alert_strategy={"notification_prompts": ["OPENED"]},
-    documentation={
-        "subject": "finminer-disk-overlfow(70%)",
-        "content": "데이터 디스크 증설 : 콘솔에서 크기 변경 후 sudo resize2fs /dev/sdb",
-    },
-    notification_channels=[alert_channel],
-    deletion_policy="DELETE",
-    opts=protect,
+    device="/dev/sdb",
+    threshold=70.0,
+    doc="데이터 디스크 증설 : 콘솔에서 크기 변경 후 sudo resize2fs /dev/sdb",
+)
+
+# 부팅 디스크(/): OS·로그. 차면 SSH 접속과 패키지 업데이트가 실패한다
+disk_usage_alert(
+    "boot-disk-usage-alert",
+    display_name="finminer-boot-disk(80%)",
+    device="/dev/sda1",
+    threshold=80.0,
+    doc=(
+        "부팅 디스크 정리: sudo journalctl --vacuum-size=200M, sudo apt-get clean, "
+        "docker image prune. 부족하면 infra 코드에서 boot-disk size 증설"
+    ),
 )
 
 pulumi.export("vm_name", vm.name)
