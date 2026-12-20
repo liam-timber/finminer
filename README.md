@@ -80,6 +80,7 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | 데이터베이스 | PostgreSQL 17 (Docker) | 구성됨 |
 | DB 마이그레이션 | Flyway | 구성됨 |
 | 빌드 | Gradle (Kotlin DSL) | 구성됨 |
+| 테스트 | JUnit 5, Testcontainers (PostgreSQL 17, H2 미사용) | 구성됨 |
 | 수집기 | Python 3.14 (uv) | 예정 |
 | 큐·캐시 | Redis | 예정 |
 | 이벤트 스트리밍 | Kafka | 선택 |
