@@ -6,6 +6,8 @@
 - 작업이 실패하면 지수 백오프로 지연 큐(ZSET)에 넣고, 때가 되면 스트림으로 다시 옮긴다.
   job_max_attempts를 넘기면 collection_run FAILED + collection_failure를 남기고 끝낸다.
 - 데이터 저장과 실행 기록(SUCCESS)은 같은 트랜잭션이다. 실패하면 그 작업의 데이터는 롤백된다.
+- 실패 재수집 작업(#84)이 넣은 작업은 params["_retry_failures"] = {대상: [collection_failure id]}를 가진다.
+  대상 "*"는 작업 전체. 성공하면 그 실패를 해결 처리하고, 또 실패하면 새 행 대신 원래 행의 retry_count를 올린다.
 """
 
 from __future__ import annotations
@@ -31,6 +33,8 @@ log = logging.getLogger(__name__)
 
 FIELD = "job"
 ERROR_MESSAGE_LIMIT = 2000
+RETRY_FAILURES_PARAM = "_retry_failures"
+WHOLE_JOB = "*"
 
 # 만기가 된 지연 작업을 스트림으로 옮긴다. 꺼내기와 넣기를 한 번에 해서 중간에 작업이 사라지지 않게 한다.
 # KEYS[1]=지연 ZSET, KEYS[2]=스트림 / ARGV: now_ms, maxlen, field, limit
@@ -89,9 +93,26 @@ class JobContext:
 
     def record_failure(self, target_key: str, *, tr_id: str | None = None,
                        error_code: str | None = None, error_message: str | None = None) -> None:
-        """종목 하나처럼 작업 일부가 실패했을 때. 작업 전체는 계속 진행한다."""
+        """종목 하나처럼 작업 일부가 실패했을 때. 작업 전체는 계속 진행한다.
+        재수집 중인 대상이면 새 행 대신 원래 실패 행의 retry_count를 올린다."""
+        retry_ids = retry_failure_ids(self.job, target_key)
+        if retry_ids:
+            runs.bump_failures(self.conn, retry_ids, error_code=error_code, error_message=_truncate(error_message))
+            return
         runs.record_failure(self.conn, self.run_id, target_key, tr_id=tr_id,
                             error_code=error_code, error_message=_truncate(error_message))
+
+    def resolve(self, target_key: str) -> None:
+        """대상 하나를 성공적으로 수집했을 때. 재수집 중인 대상이면 원래 실패를 해결 처리한다."""
+        runs.resolve_failures(self.conn, retry_failure_ids(self.job, target_key))
+
+
+def retry_failure_ids(job: Job, target_key: str | None = None) -> list[int]:
+    """재수집 작업이 가리키는 collection_failure id. target_key가 없으면 전부."""
+    mapping = job.params.get(RETRY_FAILURES_PARAM) or {}
+    if target_key is None:
+        return sorted({int(i) for ids in mapping.values() for i in ids})
+    return [int(i) for i in mapping.get(target_key, [])]
 
 
 Handler = Callable[[JobContext, dict[str, Any]], JobResult]
@@ -218,6 +239,7 @@ class Worker:
 
                 ctx = JobContext(conn, run_id, job, self.queue.client, self.settings)
                 result = handler(ctx, job.params) or JobResult()
+                runs.resolve_failures(conn, retry_failure_ids(job, WHOLE_JOB))
                 runs.finish_run(conn, run_id, status="SUCCESS",
                                 total_count=result.total_count, success_count=result.success_count)
                 conn.commit()  # 데이터와 SUCCESS 기록을 함께 확정
@@ -236,8 +258,12 @@ class Worker:
             if run_id is not None:
                 runs.finish_run(conn, run_id, status="FAILED", error_message=message)
                 if last:
-                    runs.record_failure(conn, run_id, _target_key(job), error_code=type(error).__name__,
-                                        error_message=message, retry_count=job.attempt)
+                    retry_ids = retry_failure_ids(job)
+                    if retry_ids:  # 재수집 작업 전체가 실패: 원래 실패 행들의 횟수만 올린다
+                        runs.bump_failures(conn, retry_ids, error_code=type(error).__name__, error_message=message)
+                    else:
+                        runs.record_failure(conn, run_id, _target_key(job), error_code=type(error).__name__,
+                                            error_message=message, retry_count=job.attempt)
             conn.commit()
         if last:
             log.error("재시도 한도 초과, 포기: %s %s", job.type, job.id)
