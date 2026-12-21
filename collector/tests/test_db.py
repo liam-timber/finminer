@@ -39,15 +39,36 @@ def test_stock_id_map_respects_code_reuse(pool):
         company_id = conn.execute(
             "INSERT INTO company (corp_code, name) VALUES ('00000001', '테스트') RETURNING id").fetchone()[0]
         old_id = conn.execute(
-            """INSERT INTO stock (company_id, stock_code, isin, name, market, stock_type, listed_date, delisted_date)
-               VALUES (%s, '123456', 'KR0000000001', '옛종목', 'KOSDAQ', 'COMMON', '2010-01-04', '2015-06-30')
+            """INSERT INTO stock (company_id, stock_code, isin, name, market, stock_type, listed_date, delisted_date, source)
+               VALUES (%s, '123456', 'KR7123456002', '옛종목', 'KOSDAQ', 'COMMON', '2010-01-04', '2015-06-30', 'LS')
                RETURNING id""", (company_id,)).fetchone()[0]
         new_id = conn.execute(
-            """INSERT INTO stock (company_id, stock_code, isin, name, market, stock_type, listed_date)
-               VALUES (%s, '123456', 'KR0000000002', '새종목', 'KOSPI', 'COMMON', '2020-03-02')
+            """INSERT INTO stock (company_id, stock_code, isin, name, market, stock_type, listed_date, source)
+               VALUES (%s, '123456', 'KR7123456002', '새종목', 'KOSPI', 'COMMON', '2020-03-02', 'LS')
                RETURNING id""", (company_id,)).fetchone()[0]
 
         assert stock_id_map(conn)["123456"] == new_id
         assert stock_id_map(conn, as_of=date(2012, 5, 1))["123456"] == old_id
         assert "123456" not in stock_id_map(conn, as_of=date(2017, 1, 2))
         conn.execute("TRUNCATE stock, company RESTART IDENTITY CASCADE")
+
+
+def test_stock_upsert_by_active_code_without_listed_date(pool):
+    """t9945처럼 상장일 없이 들어와도 상장 중 종목코드 기준으로 멱등 upsert된다.
+    폐지된 같은 코드(재사용 전 종목)는 그대로 남는다 (생존자 편향 방지)."""
+    with pool.connection() as conn:
+        conn.execute(
+            """INSERT INTO stock (stock_code, isin, name, market, stock_type, listed_date, delisted_date, source)
+               VALUES ('000040', 'KR7000040006', '옛이름', 'KOSPI', 'COMMON', '1976-05-25', '2001-01-02', 'LS')""")
+        upsert_sql = """
+            INSERT INTO stock (stock_code, isin, name, market, stock_type, source)
+            VALUES (%s, %s, %s, 'KOSPI', 'COMMON', 'LS')
+            ON CONFLICT (stock_code) WHERE delisted_date IS NULL
+            DO UPDATE SET name = EXCLUDED.name, isin = EXCLUDED.isin
+        """
+        conn.execute(upsert_sql, ("000040", "KR7000040006", "KR모터스"))
+        conn.execute(upsert_sql, ("000040", "KR7000040006", "다이나맥"))
+        rows = conn.execute(
+            "SELECT name, delisted_date IS NULL FROM stock WHERE stock_code = '000040' ORDER BY id").fetchall()
+        conn.execute("TRUNCATE stock, company RESTART IDENTITY CASCADE")
+    assert rows == [("옛이름", False), ("다이나맥", True)]

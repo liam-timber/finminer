@@ -42,11 +42,14 @@ Enum market {
 Enum stock_type {
   COMMON     [note: '보통주']
   PREFERRED  [note: '우선주']
+  REIT       [note: '리츠']
+  SPAC       [note: '기업인수목적회사']
+  OTHER      [note: '분류 미확정. 수집 시 추정이 안 되면 여기에 두고 나중에 확정']
 }
 
 Enum data_source {
   DATA_GO_KR [note: '공공데이터포털 금융위원회 API (종목·일봉·지수). KRX Open API 종료로 대체']
-  LS     [note: 'LS증권 Open API (국내 실시간·1분봉)']
+  LS     [note: 'LS증권 Open API (종목 마스터 t9945, 일봉 t8410, 투자자별 매매 t1717, 이후 실시간·1분봉)']
   KIS    [note: '한국투자증권 Open API (해외 주식). 해외 테이블 생성 시 CHECK에 추가']
   DART
   NAVER  [note: '네이버 검색 API (뉴스)']
@@ -142,28 +145,32 @@ Table company {
 
 Table stock {
   id               int          [pk, increment]
-  company_id       int          [not null, ref: > company.id]
+  company_id       int          [ref: > company.id, note: 'DART 고유번호 매핑 후 채움. 매핑 전·회사가 없는 종목은 null']
   stock_code       varchar(6)      [not null, note: '단축코드 (005930)']
-  isin             varchar(12)     [not null, unique, note: '표준코드 (KR7005930003)']
+  isin             varchar(12)     [not null, note: '표준코드 (KR7005930003). 단축코드에서 만들어져 종목코드 재사용 시 같을 수 있어 유일 제약 없음']
   name             varchar(100) [not null, note: '현재 종목명 (이력은 stock_history)']
   market           market       [not null, note: '현재 시장 (이력은 stock_history)']
   industry_id      int          [ref: > industry.id, note: '현재 업종']
-  stock_type       stock_type   [not null]
-  listed_date      date         [not null]
+  stock_type       stock_type   [not null, note: '단축코드 끝자리·종목명으로 추정 (확인 필요), 안 되면 OTHER']
+  listed_date      date         [note: '상장일. t9945에 없어 null로 시작, t8410 첫 거래일 또는 상장일 출처로 채움']
   delisted_date    date         [note: 'null = 상장 중']
   delisting_reason varchar(200) [note: '감사의견 거절, 합병, 자진 상장폐지 등']
+  source           data_source  [not null, note: '마스터를 만든 출처 (LS t9945)']
   created_at       timestamptz     [not null]
   updated_at       timestamptz     [not null]
 
   indexes {
-    (stock_code, listed_date) [unique, note: '폐지된 종목코드 재사용 대비']
-    stock_code
+    stock_code [unique, note: '상장 중(delisted_date IS NULL)인 종목끼리만 유일 (부분 유일 인덱스, DDL에서). t9945 upsert 키']
+    (stock_code, listed_date) [unique, note: '폐지된 종목코드 재사용 대비 (상장일이 채워진 뒤 적용)']
+    isin
     name [note: '종목 검색은 앱 메모리에서 (초성·부분 일치, #21). DB 전문 검색 인덱스 없음']
   }
 
   Note: '''
   종목 마스터. 서비스는 여기 있는 현재값을 쓰고, 백테스트 유니버스는 stock_history를 쓴다.
   상장폐지 종목도 삭제하지 않는다.
+  1차 출처는 LS t9945 (KOSPI gubun=1, KOSDAQ gubun=2). ETF(etfchk=1)는 지금은 제외 (#77).
+  종목명·시장이 바뀌면 덮어쓰기 전에 stock_history에 이전 값을 남긴다 (예: 000040 KR모터스 → 다이나맥).
   '''
 }
 
@@ -214,9 +221,13 @@ Table daily_price {
   close_price    int         [not null]
   base_price     int         [note: '기준가. 권리락·분할 등이 반영된 전일 기준 가격 → 수정 계수 검증용']
   volume         bigint      [note: '거래량(주)']
-  trading_value  bigint      [note: '거래대금(원)']
+  trading_value      bigint  [note: '거래대금(원). 원 단위가 정확한 출처(공공데이터)일 때만']
+  trading_value_mil  bigint  [note: '거래대금(백만 원). LS t8410 value 원본 단위 그대로']
   market_cap     bigint      [note: '시가총액(원)']
   listed_shares  bigint      [note: '상장주식수']
+  ls_jongchk     smallint    [note: 'LS t8410 jongchk 원본. 권리락·분할 등 이벤트 표시로 보임 (뜻 확인 필요) → #20 수정주가']
+  ls_pricechk    smallint    [note: 'LS t8410 pricechk 원본 (뜻 확인 필요)']
+  ls_rate        numeric(8,2) [note: 'LS t8410 rate 원본 (수정 비율로 보임, 확인 필요)']
   source         data_source [not null]
   collected_at   timestamptz    [not null]
 
@@ -226,7 +237,9 @@ Table daily_price {
   }
 
   Note: '''
-  원주가(수정 전)만 저장. 같은 (종목, 거래일)은 upsert.
+  원주가(수정 전)만 저장. 같은 (종목, 거래일)은 upsert. LS t8410은 반드시 sujung=N으로 요청.
+  KRX 기준 (NXT 개장 2025-03 이후에도 통합 값을 쓰지 않음: 과거 연속성, 공식 종가).
+  일봉만 저장하고 주봉·월봉은 일봉에서 계산 (#77).
   거래정지일은 행이 없거나 거래량 0 → stock_designation과 함께 판단.
   '''
 }

@@ -87,6 +87,7 @@ def stock_id_map(conn: psycopg.Connection, as_of: date | None = None) -> dict[st
     종목코드는 상장폐지 후 다른 종목에 재사용될 수 있다 (uk_stock_code_listed).
     - as_of=None: 현재 상장 중인 종목만
     - as_of=날짜: 그날 상장되어 있던 종목 (백필용. 생존자 편향 방지를 위해 지금은 폐지된 종목도 포함)
+      상장일이 아직 비어 있는(NULL) 종목은 상장 시작을 모르므로 폐지일 조건만 본다.
     """
     with conn.cursor() as cur:
         if as_of is None:
@@ -95,7 +96,8 @@ def stock_id_map(conn: psycopg.Connection, as_of: date | None = None) -> dict[st
             cur.execute(
                 """
                 SELECT stock_code, id FROM stock
-                WHERE listed_date <= %(d)s AND (delisted_date IS NULL OR delisted_date > %(d)s)
+                WHERE (listed_date IS NULL OR listed_date <= %(d)s)
+                  AND (delisted_date IS NULL OR delisted_date > %(d)s)
                 """,
                 {"d": as_of},
             )
