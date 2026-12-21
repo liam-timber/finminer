@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     redis_port: int
     redis_password: SecretStr
 
+    # LS증권 Open API. LS 작업을 돌릴 때만 필요해서 워커 시작은 막지 않고, LS 어댑터를 만들 때 검사한다
+    ls_app_key: SecretStr | None = None
+    ls_app_secret: SecretStr | None = None
+    ls_base_url: str | None = None
+
     # 작업 큐
     job_stream: str = "job:collect"
     job_group: str = "collectors"
@@ -43,8 +48,8 @@ class Settings(BaseSettings):
 
     def secret_values(self) -> list[str]:
         """로그 마스킹 대상."""
-        values = [self.postgres_password.get_secret_value(), self.redis_password.get_secret_value()]
-        return [v for v in values if v]
+        secrets = [self.postgres_password, self.redis_password, self.ls_app_key, self.ls_app_secret]
+        return [s.get_secret_value() for s in secrets if s is not None and s.get_secret_value()]
 
 
 @lru_cache
