@@ -52,7 +52,7 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 - 테이블 구조는 `api/`의 **Flyway만** 바꿉니다. 수집기와 분석 코드는 데이터를 읽고 쓰기만 합니다.
 - `research/`는 PostgreSQL을 읽기 전용으로 직접 읽습니다 (대량 시계열 조회).
 - 점선 상자(MCP 서버, AI 에이전트)는 예정입니다. LLM은 MCP로 정해진 조회 도구만 불러 데이터를 읽습니다.
-- Kafka는 선택 사항입니다. Redis 작업 큐로 시작하고 필요할 때 도입합니다.
+- 작업 큐는 Redis Streams로 시작합니다. Kafka는 VI·실시간 수집 때 이벤트 기록용으로 도입합니다 (Redis: 지금 상태·작업 지시 / Kafka: 일어난 일의 기록, 다시 읽어 재계산).
 
 ## 데이터 설계 원칙
 
@@ -82,8 +82,8 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | 빌드 | Gradle (Kotlin DSL) | 구성됨 |
 | 테스트 | JUnit 5, Testcontainers (PostgreSQL 17, H2 미사용) | 구성됨 |
 | 수집기 | Python 3.14 (uv) | 예정 |
-| 큐·캐시 | Redis | 예정 |
-| 이벤트 스트리밍 | Kafka | 선택 |
+| 큐·캐시 | Redis 8.12 (Docker, AOF, `volatile-lru`, 512MB) | 구성됨 |
+| 이벤트 스트리밍 | Kafka | VI·실시간 수집 때 도입 |
 | 사용자 웹 | 미정 (`web/`) | 예정 |
 | 백오피스 | React + TypeScript (Vite), 별도 저장소 | 예정 |
 | 차트 | TradingView Lightweight Charts | 예정 |
@@ -97,7 +97,7 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 |---|---|
 | MySQL → **PostgreSQL** (#57) | 1분봉 같은 대용량 시계열(TimescaleDB 확장: 시간 분할·압축·연속 집계)과 분석 쿼리(병렬 쿼리, 부분 인덱스, BRIN)에 유리. 서비스 조회 성능은 비슷. 데이터·엔티티가 없는 수집 시작 전이라 전환 비용이 가장 낮을 때 결정 |
 | **수집은 Python, API는 Kotlin** | 데이터 처리·분석 생태계는 Python, 서비스 API는 Spring |
-| **Redis 작업 큐**로 수집, Kafka는 선택 | 호출 제한이 있는 대량 TR 호출을 워커로 분산. 운영 부담을 줄이고 필요할 때 Kafka 도입 |
+| **Redis Streams 작업 큐**로 수집, Kafka는 실시간 때 | 호출 제한이 있는 대량 호출을 워커로 분산. Streams는 꺼낸 뒤 워커가 죽어도 미처리 목록에 남아 수집 누락(일봉 구멍)을 막음. Kotlin API도 JSON으로 작업을 넣을 수 있음 |
 | **상장폐지 종목 포함** | 빼면 백테스트 수익률이 부풀려짐 (생존자 편향) |
 | **정정공시를 버전으로 보관** | 당시 시장이 알던 숫자로 백테스트 (미래참조 편향 방지) |
 | **원주가만 저장, 수정주가는 계산** | 출처마다 수정 기준이 달라 원천을 오염시키지 않기 위해 |
@@ -129,6 +129,7 @@ cp .env.example .env
 
 - `LS_APP_KEY`, `LS_APP_SECRET`: LS증권 Open API 키
 - `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`: `compose.yaml`이 읽어 PostgreSQL 데이터베이스와 앱용 계정을 만듭니다
+- `REDIS_PASSWORD`: Redis 비밀번호. 만들기: `printf '\nREDIS_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env`. PostgreSQL과 달리 컨테이너를 다시 띄울 때마다 적용됩니다
 
 DB 계정은 볼륨이 처음 만들어질 때만 적용됩니다. 이후 `.env`의 비밀번호를 바꿔도 기존 DB에는 반영되지 않습니다.
 
@@ -228,7 +229,7 @@ finminer/
 ├── infra/                           # 클라우드 인프라 (Pulumi, Python, uv)
 ├── docs/erd/                        # ERD (DBML, dbdiagram 레이아웃)
 ├── tr_cd/                           # 증권사 API 명세 자료 (TR 문서)
-├── compose.yaml                     # PostgreSQL (+ Redis 예정), 모든 모듈 공용
+├── compose.yaml                     # PostgreSQL + Redis, 모든 모듈 공용
 ├── .env                             # API 키, DB 비밀번호 (git 제외), 모든 모듈 공용
 ├── CLAUDE.md                        # Claude Code 작업 규칙
 └── .claude/                         # Claude Code 설정, 스킬
