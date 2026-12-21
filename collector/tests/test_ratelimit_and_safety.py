@@ -53,14 +53,16 @@ def test_secrets_are_masked_in_logs():
 
 
 def test_settings_require_credentials_from_env(monkeypatch):
-    """계정 정보는 기본값 없이 .env(환경 변수)에서만 온다. 없으면 바로 실패한다."""
+    """접속 정보는 기본값 없이 .env(환경 변수)에서만 온다. 없으면 바로 실패한다."""
     import pydantic
 
     from finminer_collector.config import Settings
 
-    for key in ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "REDIS_PASSWORD"]:
+    keys = ["POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD",
+            "REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD"]
+    for key in keys:
         monkeypatch.delenv(key, raising=False)
     with pytest.raises(pydantic.ValidationError) as excinfo:
         Settings(_env_file=None)
     missing = {e["loc"][0] for e in excinfo.value.errors()}
-    assert missing == {"postgres_db", "postgres_user", "postgres_password", "redis_password"}
+    assert missing == {k.lower() for k in keys}

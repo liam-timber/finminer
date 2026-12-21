@@ -6,11 +6,14 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.annotation.Import
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.TestPropertySource
 import java.time.Duration
 import kotlin.test.assertEquals
 
 @SpringBootTest
 @Import(TestcontainersConfiguration::class)
+// .env가 없는 CI에서도 설정 자리표시자가 풀리게 한다. 실제 접속은 Testcontainers(@ServiceConnection)가 덮어쓴다
+@TestPropertySource(properties = ["REDIS_HOST=localhost", "REDIS_PORT=6379", "REDIS_PASSWORD="])
 class FinminerApplicationTests {
 
 	@Autowired
