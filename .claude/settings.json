@@ -17,6 +17,19 @@
       "Bash(git show:*)",
       "Bash(java -version)"
     ],
+    "ask": [
+      "Bash(pulumi up:*)",
+      "Bash(pulumi destroy:*)",
+      "Bash(pulumi import:*)",
+      "Bash(pulumi state:*)",
+      "Bash(pulumi refresh:*)",
+      "Bash(gcloud * delete:*)",
+      "Bash(gcloud * create:*)",
+      "Bash(gcloud * update:*)",
+      "Bash(gcloud * add-iam-policy-binding:*)",
+      "Bash(gcloud auth:*)",
+      "Bash(gh pr merge:*)"
+    ],
     "deny": [
       "Read(./.env)",
       "Bash(docker compose down -v:*)",
