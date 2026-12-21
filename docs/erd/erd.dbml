@@ -108,24 +108,6 @@ Enum dividend_type {
   STOCK  [note: '주식배당']
 }
 
-Enum investor_type {
-  PRIVATE_EQUITY        [note: '사모펀드 (LS tjj0000)']
-  FINANCIAL_INVESTMENT  [note: '금융투자(증권) (tjj0001)']
-  INSURANCE             [note: '보험 (tjj0002)']
-  INVESTMENT_TRUST      [note: '투신 (tjj0003)']
-  BANK                  [note: '은행 (tjj0004)']
-  OTHER_FINANCIAL       [note: '종금·기타금융 (tjj0005)']
-  PENSION_FUND          [note: '연기금 등 (tjj0006)']
-  OTHER_CORPORATION     [note: '기타법인 (tjj0007)']
-  INDIVIDUAL            [note: '개인 (tjj0008)']
-  REGISTERED_FOREIGN    [note: '등록외국인 (tjj0009)']
-  UNREGISTERED_FOREIGN  [note: '미등록외국인·기타외국인 (tjj0010)']
-  STATE                 [note: '국가·지자체 (tjj0011)']
-  INSTITUTION_TOTAL     [note: '기관계 = tjj0000~0006 합 (tjj0018)']
-  FOREIGN_TOTAL         [note: '외국인계 = 등록 + 미등록 (tjj0016)']
-  OTHER_TOTAL           [note: '기타계 = 기타법인 + 국가 (tjj0017)']
-}
-
 Enum vi_type {
   STATIC   [note: '정적 VI (전일 종가·단일가 대비 ±10%)']
   DYNAMIC  [note: '동적 VI (직전 체결가 대비 순간 급변)']
@@ -340,24 +322,52 @@ Table daily_program_trading {
 }
 
 Table daily_investor_flow {
-  stock_id       int           [not null, ref: > stock.id]
-  trade_date     date          [not null]
-  investor_type  investor_type [not null]
-  net_volume     bigint        [not null, note: '순매수 수량(주). 매도 우위면 음수']
-  avg_price      int           [note: '단가(원). LS tjjXXXX_dan 원본. 0이면 NULL (거래 없음)']
-  source         data_source   [not null]
-  collected_at   timestamptz   [not null, default: `now()`]
+  stock_id    int   [not null, ref: > stock.id]
+  trade_date  date  [not null]
+  private_equity_net          bigint [not null, note: '사모펀드 순매수량(주). tjj0000_vol']
+  private_equity_price        int    [note: '단가(원). tjj0000_dan, 0이면 NULL']
+  financial_investment_net    bigint [not null, note: '금융투자(증권) 순매수량(주). tjj0001_vol']
+  financial_investment_price  int    [note: '단가(원). tjj0001_dan, 0이면 NULL']
+  insurance_net               bigint [not null, note: '보험 순매수량(주). tjj0002_vol']
+  insurance_price             int    [note: '단가(원). tjj0002_dan, 0이면 NULL']
+  investment_trust_net        bigint [not null, note: '투신 순매수량(주). tjj0003_vol']
+  investment_trust_price      int    [note: '단가(원). tjj0003_dan, 0이면 NULL']
+  bank_net                    bigint [not null, note: '은행 순매수량(주). tjj0004_vol']
+  bank_price                  int    [note: '단가(원). tjj0004_dan, 0이면 NULL']
+  other_financial_net         bigint [not null, note: '종금 순매수량(주). tjj0005_vol']
+  other_financial_price       int    [note: '단가(원). tjj0005_dan, 0이면 NULL']
+  pension_fund_net            bigint [not null, note: '기금(연기금 등) 순매수량(주). tjj0006_vol']
+  pension_fund_price          int    [note: '단가(원). tjj0006_dan, 0이면 NULL']
+  other_corporation_net       bigint [not null, note: '기타법인 순매수량(주). tjj0007_vol']
+  other_corporation_price     int    [note: '단가(원). tjj0007_dan, 0이면 NULL']
+  individual_net              bigint [not null, note: '개인 순매수량(주). tjj0008_vol']
+  individual_price            int    [note: '단가(원). tjj0008_dan, 0이면 NULL']
+  registered_foreign_net      bigint [not null, note: '등록외국인 순매수량(주). tjj0009_vol']
+  registered_foreign_price    int    [note: '단가(원). tjj0009_dan, 0이면 NULL']
+  unregistered_foreign_net    bigint [not null, note: '미등록외국인 순매수량(주). tjj0010_vol']
+  unregistered_foreign_price  int    [note: '단가(원). tjj0010_dan, 0이면 NULL']
+  state_net                   bigint [not null, note: '국가외(국가·지자체) 순매수량(주). tjj0011_vol']
+  state_price                 int    [note: '단가(원). tjj0011_dan, 0이면 NULL']
+  institution_total_net       bigint [not null, note: '기관계 = 사모펀드~기금 합 순매수량(주). tjj0018_vol']
+  institution_total_price     int    [note: '단가(원). tjj0018_dan, 0이면 NULL']
+  foreign_total_net           bigint [not null, note: '외국인계 = 등록 + 미등록 순매수량(주). tjj0016_vol']
+  foreign_total_price         int    [note: '단가(원). tjj0016_dan, 0이면 NULL']
+  other_total_net             bigint [not null, note: '기타계 = 기타법인 + 국가 순매수량(주). tjj0017_vol']
+  other_total_price           int    [note: '단가(원). tjj0017_dan, 0이면 NULL']
+  source        data_source [not null]
+  collected_at  timestamptz [not null, default: `now()`]
 
   indexes {
-    (stock_id, trade_date, investor_type) [pk]
-    (trade_date, investor_type)
+    (stock_id, trade_date) [pk]
+    trade_date
   }
 
   Note: '''
-  투자자별 일별 순매수 (서비스: 외국인·기관 순매수 / 퀀트: 수급 팩터). 세로형: 하루 한 종목에 투자자 15행.
+  투자자별 일별 순매수 (서비스: 외국인·기관 순매수 / 퀀트: 수급 팩터).
   LS t1717 (gubun=0 일별 순매수, exchgubun=K KRX 기준). 응답은 순매수만 있고 매수·매도 따로는 없다.
-  합계 항목(기관계·외국인계·기타계)도 원본 그대로 저장한다. 개별 합과 같아야 하고, 네 그룹(기관계+외국인계+기타계+개인) 합은 0.
-  순매수 금액은 net_volume × avg_price로 근사 계산 (원천에 없음).
+  가로형: 종목·날짜 하나에 1행. 세로형(투자자마다 1행)은 행 수가 15배라 2004년부터 전 종목이면 15~20GB, 가로형은 약 2GB (추정).
+  합계 항목(기관계·외국인계·기타계)도 원본 그대로 저장한다. 개별 합과 같아야 하고, 기관계+외국인계+기타계+개인 = 0.
+  순매수 금액은 _net × _price로 근사 계산 (원천에 없음).
   값이 전부 0인 날(2003년 이전 등 제공 안 된 날)은 저장하지 않는다. 0으로 넣으면 "순매수 0"으로 잘못 읽힌다.
   물리 FK 없음 (대용량 시계열).
   '''

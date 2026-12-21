@@ -5,6 +5,7 @@
   받은 가장 오래된 날짜 하루 전을 다음 todt로.
 - 한 날짜의 tjj 값이 전부 0이면 저장하지 않는다. 2003년 이전처럼 제공되지 않는 날인데
   0으로 넣으면 "순매수 0"으로 잘못 읽힌다.
+- 저장은 가로형(종목·날짜 하나에 1행, 투자자 15종이 컬럼).
 - 합계 항목(기관계·외국인계·기타계)도 원본 그대로 저장하고, 개별 합과 다르면 경고만 남긴다 (원천은 고치지 않음).
 
 작업: ls.investor_flow
@@ -34,24 +35,25 @@ SOURCE = "LS"
 JOB_TYPE = "ls.investor_flow"
 MAX_WINDOWS = 200  # 기간 자르기 무한 반복 방지 (250거래일 × 200 ≈ 200년)
 
-# LS tjj 코드 → investor_type (V2 CHECK 제약과 같은 값). 명세: tr_cd/ LS t1717 OutBlock
+# LS tjj 코드 → daily_investor_flow 컬럼 접두어 (<접두어>_net, <접두어>_price). 명세: tr_cd/ LS t1717 OutBlock
 INVESTOR_CODES: dict[str, str] = {
-    "0000": "PRIVATE_EQUITY",        # 사모펀드
-    "0001": "FINANCIAL_INVESTMENT",  # 증권
-    "0002": "INSURANCE",             # 보험
-    "0003": "INVESTMENT_TRUST",      # 투신
-    "0004": "BANK",                  # 은행
-    "0005": "OTHER_FINANCIAL",       # 종금
-    "0006": "PENSION_FUND",          # 기금
-    "0007": "OTHER_CORPORATION",     # 기타법인
-    "0008": "INDIVIDUAL",            # 개인
-    "0009": "REGISTERED_FOREIGN",    # 등록외국인
-    "0010": "UNREGISTERED_FOREIGN",  # 미등록외국인
-    "0011": "STATE",                 # 국가외
-    "0018": "INSTITUTION_TOTAL",     # 기관계 = 0000~0006
-    "0016": "FOREIGN_TOTAL",         # 외인계 = 0009 + 0010
-    "0017": "OTHER_TOTAL",           # 기타계 = 0007 + 0011
+    "0000": "private_equity",        # 사모펀드
+    "0001": "financial_investment",  # 증권
+    "0002": "insurance",             # 보험
+    "0003": "investment_trust",      # 투신
+    "0004": "bank",                  # 은행
+    "0005": "other_financial",       # 종금
+    "0006": "pension_fund",          # 기금
+    "0007": "other_corporation",     # 기타법인
+    "0008": "individual",            # 개인
+    "0009": "registered_foreign",    # 등록외국인
+    "0010": "unregistered_foreign",  # 미등록외국인
+    "0011": "state",                 # 국가외
+    "0018": "institution_total",     # 기관계 = 0000~0006
+    "0016": "foreign_total",         # 외인계 = 0009 + 0010
+    "0017": "other_total",           # 기타계 = 0007 + 0011
 }
+VALUE_COLUMNS: list[str] = [f"{p}_{kind}" for p in INVESTOR_CODES.values() for kind in ("net", "price")]
 
 # 합계 항목 = 개별 항목 합 (실측 확인: 2026-12-21 005930)
 SUM_RULES: dict[str, tuple[str, ...]] = {
@@ -126,18 +128,16 @@ def fetch_range(client: LsClient, stock_code: str, start: date, end: date) -> li
 
 
 def to_rows(stock_id: int, days: Sequence[FlowDay]) -> list[dict[str, Any]]:
-    return [
-        {
-            "stock_id": stock_id,
-            "trade_date": day.trade_date,
-            "investor_type": investor_type,
-            "net_volume": day.net_volume[code],
-            "avg_price": day.avg_price[code],
-            "source": SOURCE,
-        }
-        for day in days
-        for code, investor_type in INVESTOR_CODES.items()
-    ]
+    """가로형: 날짜 하나에 1행, 투자자마다 _net·_price 컬럼."""
+    rows = []
+    for day in days:
+        row: dict[str, Any] = {"stock_id": stock_id, "trade_date": day.trade_date}
+        for code, prefix in INVESTOR_CODES.items():
+            row[f"{prefix}_net"] = day.net_volume[code]
+            row[f"{prefix}_price"] = day.avg_price[code]
+        row["source"] = SOURCE
+        rows.append(row)
+    return rows
 
 
 def save(conn: psycopg.Connection, stock_code: str, days: Sequence[FlowDay]) -> int:
@@ -159,8 +159,8 @@ def save(conn: psycopg.Connection, stock_code: str, days: Sequence[FlowDay]) -> 
     count = 0
     for stock_id, stock_days in by_stock.items():
         count += upsert(conn, "daily_investor_flow", to_rows(stock_id, stock_days),
-                        ["stock_id", "trade_date", "investor_type"],
-                        update_columns=["net_volume", "avg_price", "source", "collected_at"])
+                        ["stock_id", "trade_date"],
+                        update_columns=[*VALUE_COLUMNS, "source", "collected_at"])
     return count
 
 

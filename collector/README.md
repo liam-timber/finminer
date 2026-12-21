@@ -53,7 +53,7 @@ XADD job:collect  {"job": "{\"type\": \"...\", \"params\": {...}, \"target_date\
 
 | 작업 종류 | 하는 일 | params |
 |---|---|---|
-| `ls.investor_flow` | LS t1717 투자자별 일별 순매수 (KRX, 투자자 15종) | `stock_codes`(없으면 그날 상장 중 전 종목), `from`, `to` (없으면 target_date 하루) |
+| `ls.investor_flow` | LS t1717 투자자별 일별 순매수 (KRX, 투자자 15종, 가로형 1행/일) | `stock_codes`(없으면 그날 상장 중 전 종목), `from`, `to` (없으면 target_date 하루) |
 
 ```bash
 # 매일 (장 마감 후): 상장 중 전 종목, 그날 하루
