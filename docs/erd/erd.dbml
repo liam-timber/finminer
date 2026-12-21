@@ -162,7 +162,9 @@ Table stock {
   Note: '''
   종목 마스터. 서비스는 여기 있는 현재값을 쓰고, 백테스트 유니버스는 stock_history를 쓴다.
   상장폐지 종목도 삭제하지 않는다.
-  1차 출처는 LS t9945 (KOSPI gubun=1, KOSDAQ gubun=2). ETF(etfchk=1)는 지금은 제외 (#77).
+  1차 출처는 LS t9945 (KOSPI gubun=1, KOSDAQ gubun=2). ETF(etfchk=1)·ETN(ISIN KRG)·X클래스(상장 공모펀드)는 제외.
+  stock_type 추정: 스팩(이름 끝 스팩·N호, 기업인수목적) → 리츠(이름 끝 리츠) → 우선주(단축코드 끝자리 0 아님) → 보통주. 인프라 투융자회사는 코드로 OTHER.
+  t9945 목록에서 빠지면 delisted_date = 그날(추정)로 폐지 처리. 시장별 수가 90% 미만으로 줄면 반영하지 않음. 7일 안에 다시 나타나면 복구.
   종목명·시장이 바뀌면 덮어쓰기 전에 stock_history에 이전 값을 남긴다 (예: 000040 KR모터스 → 다이나맥).
   '''
 }
@@ -171,7 +173,7 @@ Table stock_history {
   id           bigint       [pk, increment]
   stock_id     int          [not null, ref: > stock.id]
   valid_from   date         [not null]
-  valid_to     date         [note: 'null = 현재']
+  valid_to     date         [note: '이 값이 바뀐 날 (이날부터는 다음 행). null = 현재']
   name         varchar(100) [not null]
   market       market       [not null]
   industry_id  int          [ref: > industry.id]
@@ -183,6 +185,7 @@ Table stock_history {
   Note: '''
   종목명·시장·업종 변경 이력 (사명 변경, 코스닥→코스피 이전상장, 업종 재분류).
   "2018년 당시 KOSDAQ 종목" 같은 시점 유니버스를 만들 때 사용.
+  기간은 [valid_from, valid_to). t9945로 처음 본 종목은 valid_from = 처음 본 날 (실제 상장일은 stock.listed_date).
   '''
 }
 

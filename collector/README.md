@@ -30,6 +30,7 @@ PostgreSQL·Redis는 루트에서 `docker compose up -d`로 띄운다.
 | `sources/base.py` | 출처 어댑터 기반. 허용된 조회 경로만 호출 |
 | `jobs.py` | 작업 종류 → 핸들러 등록 |
 | `sources/ls.py` | LS증권 어댑터 (토큰 공유, TR별 호출 제한, 연속 조회) |
+| `stock_master.py` | 종목 마스터 (t9945 → `stock`, `stock_history`) |
 | `investor_flow.py` | 투자자별 일별 순매수 (t1717 → `daily_investor_flow`) |
 | `log.py` | 로그에서 키·토큰·비밀번호 마스킹 |
 
@@ -53,9 +54,12 @@ XADD job:collect  {"job": "{\"type\": \"...\", \"params\": {...}, \"target_date\
 
 | 작업 종류 | 하는 일 | params |
 |---|---|---|
+| `ls.stock_master` | LS t9945 현재 상장 종목 반영: 신규·종목명·시장 변경(이력)·폐지(추정). ETF·ETN·X클래스 제외 | 없음 (target_date 없으면 오늘) |
 | `ls.investor_flow` | LS t1717 투자자별 일별 순매수 (KRX, 투자자 15종, 가로형 1행/일) | `stock_codes`(없으면 그날 상장 중 전 종목), `from`, `to` (없으면 target_date 하루) |
 
 ```bash
+# 매일: 종목 마스터를 먼저, 그다음 수급
+uv run python -m finminer_collector enqueue ls.stock_master --target-date 2026-12-21
 # 매일 (장 마감 후): 상장 중 전 종목, 그날 하루
 uv run python -m finminer_collector enqueue ls.investor_flow --target-date 2026-12-21
 # 백필: 종목별로. t1717은 2004-01-02부터 값이 있고 한 번에 약 250거래일씩 받는다 (초당 1회)
