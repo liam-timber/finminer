@@ -1,0 +1,17 @@
+# finminer 서버 crontab (#41). 서버 시간대가 Asia/Seoul이라 시각은 KST.
+# 등록: crontab -e 로 열어 아래 줄을 붙여 넣는다 (기존 백업 줄은 그대로 둔다).
+# 작업을 큐에 넣기만 한다. 실제 수집은 collector 워커가 하고 로그는 docker compose logs collector에 있다.
+# 넣기 결과는 ~/app/logs/enqueue.log (JSON 한 줄씩).
+
+PATH=/usr/local/bin:/usr/bin:/bin
+
+# 종목 마스터: 장 시작 전. 그날 신규 상장 종목이 저녁 수급 수집에 들어가게 (평일)
+30 7 * * 1-5   /home/liam/dev/finminer/scripts/enqueue.sh ls.stock_master --target-date today
+
+# 투자자별 순매수: 장 마감 후 그날 하루 (평일. 확정 시각은 확인 필요)
+30 18 * * 1-5  /home/liam/dev/finminer/scripts/enqueue.sh ls.investor_flow --target-date today
+
+# 실패 재수집: 저녁 수집 뒤부터 3시간마다
+0 21,0,3,6 * * *  /home/liam/dev/finminer/scripts/enqueue.sh collector.retry_failures
+
+# DB 백업 (기존): 30 3 * * * /home/liam/app/backup/pg_backup.sh >> /home/liam/app/backup/backup.log 2>&1
