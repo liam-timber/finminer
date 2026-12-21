@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# 커밋 전 검사. 설치: git config core.hooksPath .githooks
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+
+# .env 자체가 커밋되려 하면 막는다 (.gitignore가 1차 방어)
+if git diff --cached --name-only | grep -qx '.env'; then
+  echo "pre-commit: .env는 커밋할 수 없습니다. git restore --staged .env" >&2
+  exit 1
+fi
+
+# .env에 새 키가 생겼는데 .env.example에 없으면 막는다 (키 이름만 비교)
+"$root/scripts/check-env.sh"

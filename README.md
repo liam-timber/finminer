@@ -121,11 +121,14 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 
 ### 1. 환경 변수
 
-`.env.example`을 `.env`로 복사한 뒤 API 키와 DB 비밀번호를 채웁니다. `.env`는 git에 올라가지 않습니다.
+`.env.example`을 `.env`로 복사한 뒤 값을 채웁니다. `.env`는 git에 올라가지 않습니다.
 
 ```bash
 cp .env.example .env
+git config core.hooksPath .githooks   # 커밋 전 검사 훅 사용
 ```
+
+- pre-commit 훅이 `.env`와 `.env.example`의 **키 이름**을 비교합니다. `.env`에 새 키를 넣고 `.env.example`에 이름을 추가하지 않으면 커밋이 막힙니다. 직접 확인: `scripts/check-env.sh`
 
 - `LS_APP_KEY`, `LS_APP_SECRET`: LS증권 Open API 키
 - `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`: `compose.yaml`이 읽어 PostgreSQL 데이터베이스와 앱용 계정을 만듭니다

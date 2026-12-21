@@ -57,7 +57,8 @@ cd api                    # Gradle 명령은 api/ 안에서 실행
 
 - 테스트 DB는 Testcontainers(`TestcontainersConfiguration`)로 실제 PostgreSQL 17을 쓴다. H2 등 인메모리 DB로 대체하지 않는다 (CHECK·부분 인덱스·TIMESTAMPTZ 동작이 다름).
 - JDK: Amazon Corretto **21.0.13.1 이상** (보안 패치 요구사항). `JAVA_HOME`은 `~/.zshrc`에서 21로 고정됨.
-- 비밀 값은 `.env` (git 제외). 새 키를 쓰면 `.env.example`에 이름만 추가한다.
+- 비밀 값은 `.env` (git 제외). 환경 변수를 추가·변경·삭제하면 **같은 커밋에서** `.env.example`(이름만)을 고치고, 사용자에게 로컬·서버 `.env`에 넣을 줄을 알려준다 (`env-sync` 스킬).
+- `.env`에만 있고 `.env.example`에 없는 키는 git pre-commit 훅(`scripts/check-env.sh`, 키 이름만 비교)이 커밋을 막는다. 설치: `git config core.hooksPath .githooks`
 
 ## 데이터베이스 규칙
 
