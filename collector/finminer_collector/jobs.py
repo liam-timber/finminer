@@ -1,6 +1,6 @@
 """작업 종류 → 핸들러 등록.
 
-실제 수집 작업은 각 이슈에서 추가한다: 투자자별 순매수(#27, ls.investor_flow), 거래일 캘린더(#12), 종목 마스터(#13), 일봉(#14), DART(#16·#17) ...
+실제 수집 작업은 각 이슈에서 추가한다: 종목 마스터(#13, ls.stock_master), 투자자별 순매수(#27, ls.investor_flow), 거래일 캘린더(#12), 일봉(#14), DART(#16·#17) ...
 """
 
 from .jobqueue import Handler
@@ -20,3 +20,4 @@ def register(job_type: str):
 
 # 수집 작업 모듈. import하면 @register로 HANDLERS에 들어간다 (모듈이 위의 register를 쓰므로 맨 아래에 둔다)
 from . import investor_flow as _investor_flow  # noqa: E402,F401  투자자별 순매수 (#27)
+from . import stock_master as _stock_master  # noqa: E402,F401  종목 마스터 (#13)

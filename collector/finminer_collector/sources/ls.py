@@ -57,8 +57,8 @@ class TrSpec:
 # 조회 전용으로 확인한 TR만. 새 TR을 넣을 때는 주문·정정·취소 계열이 아닌지 명세로 확인한다
 ALLOWED_TRS: dict[str, TrSpec] = {
     # LS 명세 transactionPerSec: t9945 2, t8410 1, t1717 1.
-    # 네트워크 지연으로 서버에서 두 요청이 같은 1초에 잡히지 않게 한도의 90%로 둔다. t9945는 #13에서 정한다
-    "t9945": TrSpec("t9945", "/stock/market-data", RateLimit(capacity=1, refill_per_sec=0.9)),  # 종목 마스터
+    # 네트워크 지연으로 서버에서 두 요청이 같은 1초에 잡히지 않게 한도의 90%로 둔다
+    "t9945": TrSpec("t9945", "/stock/market-data", RateLimit(capacity=1, refill_per_sec=1.8)),  # 종목 마스터
     "t8410": TrSpec("t8410", "/stock/chart", RateLimit(capacity=1, refill_per_sec=0.9)),        # 일·주·월봉
     "t1717": TrSpec("t1717", "/stock/frgr-itt", RateLimit(capacity=1, refill_per_sec=0.9)),     # 투자자별 매매
 }
