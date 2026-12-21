@@ -183,11 +183,14 @@ class LsClient:
                 attempt -= 1
             except LsRetryableError as e:
                 if attempt >= RETRY_MAX_ATTEMPTS:
-                    log.error("LS %s 재시도 %d번 모두 실패: %s", tr_cd, attempt, e)
+                    log.error("LS %s 재시도 %d번 모두 실패: %s", tr_cd, attempt, e,
+                              extra={"event": "ls_retry_exhausted", "tr_cd": tr_cd})
                     raise
                 delay = min(RETRY_MAX_SEC, RETRY_BASE_SEC * 2 ** (attempt - 1)) * random.uniform(0.5, 1.0)
                 log.warning("LS %s 일시 오류, %.1f초 뒤 재시도 (%d/%d): %s",
-                            tr_cd, delay, attempt, RETRY_MAX_ATTEMPTS, e)
+                            tr_cd, delay, attempt, RETRY_MAX_ATTEMPTS, e, extra={
+                                "event": "ls_retry", "tr_cd": tr_cd, "retry_attempt": attempt,
+                                "delay_sec": round(delay, 2)})
                 self._sleep(delay)
 
     def _send(self, spec: TrSpec, in_block: dict[str, Any], tr_cont: str, tr_cont_key: str) -> LsResponse:

@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     ls_app_secret: SecretStr | None = None
     ls_base_url: str | None = None
 
+    # 로그: text(로컬) 또는 json(서버 컨테이너, compose에서 지정). 접속 정보가 아니라 기본값을 둔다
+    log_format: str = "text"
+    log_level: str = "INFO"
+
     # 작업 큐
     job_stream: str = "job:collect"
     job_group: str = "collectors"

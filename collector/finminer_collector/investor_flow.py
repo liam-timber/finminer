@@ -196,7 +196,8 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
                 ctx.resolve(code)
                 success += 1
             except Exception as e:  # noqa: BLE001 - 종목 하나 실패는 기록하고 다음 종목으로
-                log.warning("t1717 실패 %s: %s", code, e)
+                log.warning("t1717 실패 %s: %s", code, e, extra={
+                    "event": "target_failed", "tr_cd": TR_CD, "stock_code": code, "error_code": type(e).__name__})
                 ctx.record_failure(code, tr_id=TR_CD, error_code=type(e).__name__, error_message=str(e))
     finally:
         client.close()

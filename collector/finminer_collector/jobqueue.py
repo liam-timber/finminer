@@ -28,6 +28,7 @@ from psycopg_pool import ConnectionPool
 
 from . import runs
 from .config import Settings
+from .log import add_log_context, log_context
 
 log = logging.getLogger(__name__)
 
@@ -225,6 +226,10 @@ class Worker:
             self._ack(message_id)
             return
 
+        with log_context(job_type=job.type, job_id=job.id, attempt=job.attempt):
+            self._run(job, message_id)
+
+    def _run(self, job: Job, message_id) -> None:
         handler = self.handlers.get(job.type)
         if handler is None:
             self._fail_permanently(job, f"등록되지 않은 작업 종류: {job.type}")
@@ -232,10 +237,13 @@ class Worker:
             return
 
         run_id: int | None = None
+        started = time.monotonic()
         try:
             with self.pool.connection() as conn:
                 run_id = runs.start_run(conn, job.type, job.target_date_value, job.params | {"_attempt": job.attempt})
                 conn.commit()  # RUNNING 상태를 바로 보이게
+                add_log_context(run_id=run_id)
+                log.info("작업 시작 %s (target_date=%s)", job.type, job.target_date, extra={"event": "job_start"})
 
                 ctx = JobContext(conn, run_id, job, self.queue.client, self.settings)
                 result = handler(ctx, job.params) or JobResult()
@@ -243,16 +251,20 @@ class Worker:
                 runs.finish_run(conn, run_id, status="SUCCESS",
                                 total_count=result.total_count, success_count=result.success_count)
                 conn.commit()  # 데이터와 SUCCESS 기록을 함께 확정
-            log.info("작업 완료 %s %s (run=%s)", job.type, job.id, run_id)
+            log.info("작업 완료 %s (run=%s)", job.type, run_id, extra={
+                "event": "job_done", "status": "SUCCESS", "duration_ms": int((time.monotonic() - started) * 1000),
+                "total_count": result.total_count, "success_count": result.success_count})
         except Exception as e:  # noqa: BLE001 - 핸들러 오류는 전부 재시도 대상
-            self._on_error(job, run_id, e)
+            self._on_error(job, run_id, e, started)
         finally:
             self._ack(message_id)
 
-    def _on_error(self, job: Job, run_id: int | None, error: Exception) -> None:
+    def _on_error(self, job: Job, run_id: int | None, error: Exception, started: float) -> None:
         message = _truncate(f"{type(error).__name__}: {error}")
         log.warning("작업 실패 %s %s (attempt %d/%d): %s",
-                    job.type, job.id, job.attempt, self.settings.job_max_attempts, message)
+                    job.type, job.id, job.attempt, self.settings.job_max_attempts, message, extra={
+                        "event": "job_done", "status": "FAILED", "error_code": type(error).__name__,
+                        "duration_ms": int((time.monotonic() - started) * 1000)})
         last = job.attempt >= self.settings.job_max_attempts
         with self.pool.connection() as conn:
             if run_id is not None:
@@ -266,7 +278,7 @@ class Worker:
                                             error_message=message, retry_count=job.attempt)
             conn.commit()
         if last:
-            log.error("재시도 한도 초과, 포기: %s %s", job.type, job.id)
+            log.error("재시도 한도 초과, 포기: %s %s", job.type, job.id, extra={"event": "job_gave_up"})
             return
         delay = self.retry_base_sec * (2 ** (job.attempt - 1))
         retry = Job(type=job.type, params=job.params, target_date=job.target_date,

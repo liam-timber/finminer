@@ -42,6 +42,9 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
 - 작업 큐는 **Redis Streams + JSON 메시지** (List·RQ 아님: Kotlin API도 작업을 넣고, 꺼낸 뒤 워커가 죽어도 미처리 목록에 남아야 함). 캐시 키에는 TTL, 큐에는 TTL 없음(`volatile-lru`가 큐를 지우지 않게).
 - Redis 키 접두어: `job:`(작업 큐), `token:`(API 토큰), `rate:`(호출 제한), 실시간 도입 시 `price:`, `bar:`, `sub:`, `ch:`.
 - Spring의 compose 자동 연결은 Redis 비밀번호를 넘기지 않아 `ignore` 라벨로 빼고 `spring.data.redis.*`로 접속한다.
+- 서버 배포는 [docs/deploy.md](docs/deploy.md): `scripts/deploy.sh`(pull → Flyway → 수집기 빌드·재시작), 예약은 cron(`deploy/crontab.example`)이 `scripts/enqueue.sh`로 작업을 넣기만 한다. collector·flyway는 compose profile이 있어야 뜬다 (로컬 bootRun에서 뜨지 않게).
+- 컨테이너 안의 DB·Redis 접속 주소(`postgres:5432`, `redis:6379`)만 compose `environment`에서 덮어쓴다 (compose 네트워크 배선이라 .env 규칙의 예외. 127.0.0.1 바인딩처럼).
+- 수집기 로그는 서버에서 JSON 한 줄씩 (`LOG_FORMAT=json`). 집계할 값은 `extra={"event": ...}`로 남기고 키는 `log.EXTRA_FIELDS`에 등록한다 (나중에 Loki·Grafana).
 - Kafka는 VI·실시간 수집(#15, #24) 때 도입한다. 그 전에는 Redis 작업 큐로 충분하다.
 - 모바일 앱은 만들지 않는다.
 - `compose.yaml`과 `.env`는 저장소 루트에 두고 모든 모듈이 함께 쓴다. `api/`는 `../.env`, `../compose.yaml`을 참조한다.

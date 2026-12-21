@@ -8,6 +8,7 @@ dependencies = [
     "psycopg[binary,pool]>=3.3.10",
     "pydantic-settings>=2.16.4",
     "redis>=8.2.1",
+    "tzdata>=2026.6",
 ]
 
 [tool.uv]

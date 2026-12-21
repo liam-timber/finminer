@@ -1,0 +1,121 @@
+# 서버 배포와 운영 (#41)
+
+GCP VM `finminer-dev` 한 대에서 `compose.yaml`로 PostgreSQL·Redis·수집기를 띄운다. API(Spring)는 서비스 화면(M3) 때 올린다.
+
+## 구성
+
+```
+Mac ── PR merge ──▶ GitHub main ◀── git pull ── VM ~/dev/finminer
+                                                 │ scripts/deploy.sh
+                                                 ├─ postgres   (상시, 데이터 /mnt/data/docker 볼륨)
+                                                 ├─ redis      (상시, 작업 큐·토큰·호출 제한)
+                                                 ├─ collector  (상시 워커, 이미지는 서버에서 빌드)
+                                                 └─ flyway     (배포 때 한 번: V1, V2 ... 적용)
+
+cron ── scripts/enqueue.sh ──▶ redis 작업 큐 ──▶ collector 워커 ──▶ LS API → PostgreSQL
+```
+
+| 컨테이너 | 띄우는 법 | 비고 |
+|---|---|---|
+| postgres, redis | `docker compose up -d --wait postgres redis` | 포트는 127.0.0.1에만 |
+| collector | `docker compose --profile collector up -d collector` | non-root, 읽기 전용 파일 시스템, 권한 없음, 열린 포트 없음 |
+| flyway | `docker compose --profile migrate run --rm flyway` | API의 Flyway와 같은 이력 테이블 |
+
+collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(compose 자동 기동)이나 `docker compose up`에서는 뜨지 않는다.
+
+## 처음 배포
+
+1. **서버 `.env`에 키 넣기** (권한 600). 이름은 `.env.example`과 같다. 값은 로컬과 다를 수 있다.
+
+   | 키 | 비고 |
+   |---|---|
+   | `POSTGRES_HOST`, `POSTGRES_PORT` | 서버 셸에서 접속할 때 값 (`127.0.0.1`, 포트). 컨테이너 안에서는 compose가 `postgres:5432`로 덮어쓴다 |
+   | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | 이미 있는 DB 값 그대로 |
+   | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD` | 비밀번호는 서버에서 새로 생성 (`openssl rand -base64 32`) |
+   | `LS_APP_KEY`, `LS_APP_SECRET`, `LS_BASE_URL` | LS증권 Open API |
+   | `DATA_GO_KR_SERVICE_KEY` | 공공데이터포털 |
+
+2. **배포**: `cd ~/dev/finminer && scripts/deploy.sh`
+   - main·깨끗한 작업 트리 확인 → `git pull --ff-only` → `.env` 키 확인 → postgres·redis → Flyway → 수집기 빌드·재시작
+   - 데이터 볼륨은 지우지 않는다 (`down -v`, `volume rm` 금지)
+
+3. **종목 마스터 첫 수집**: `scripts/enqueue.sh ls.stock_master --target-date today`
+   - `docker compose --profile collector logs -f collector`로 끝날 때까지 본다 (약 2,800종목, 호출 2번)
+
+4. **수급 백필 시험 → 전체**
+   ```bash
+   scripts/enqueue.sh backfill ls.investor_flow --from 2004-01-02 --to today --limit 5   # 5종목 시험
+   scripts/enqueue.sh backfill ls.investor_flow --from 2004-01-02 --to today             # 전 종목 (약 19시간)
+   ```
+   - 종목마다 작업 1개. 한 종목이 실패해도 다른 종목은 계속된다
+   - 매일 수집과 같은 큐·같은 호출 한도 버킷을 쓰므로 겹쳐도 초당 한도를 넘지 않는다
+
+5. **cron 등록**: `crontab -e`에 [`deploy/crontab.example`](../deploy/crontab.example)의 줄을 붙여 넣는다 (기존 백업 줄은 유지)
+
+## 다시 배포 (코드가 바뀌었을 때)
+
+`scripts/deploy.sh` 한 번. 워커는 SIGTERM을 받으면 지금 작업까지 하고 멈춘다 (최대 60초). 그 안에 못 끝낸 작업은 다시 뜬 워커가 회수해 처음부터 다시 한다 (저장은 멱등).
+
+## 매일 일정 (KST, cron)
+
+| 시각 | 작업 | 비고 |
+|---|---|---|
+| 평일 07:30 | `ls.stock_master` | 장 전. 신규 상장·종목명·시장 변경, 폐지(추정) |
+| 평일 18:30 | `ls.investor_flow` 그날 | 장 마감 후 (확정 시각은 확인 필요) |
+| 21:00, 00:00, 03:00, 06:00 | `collector.retry_failures` | 미해결 실패 재수집 |
+| 03:30 | DB 백업 (기존) | `pg_dump` → GCS |
+
+cron은 작업을 넣기만 한다. 서버가 꺼져 있던 시각의 작업은 건너뛰므로, 그날 수집이 빠졌으면 손으로 넣는다:
+`scripts/enqueue.sh ls.investor_flow --target-date 2026-12-21`
+
+## 로그
+
+| 로그 | 위치 | 보는 법 |
+|---|---|---|
+| 수집 워커 | collector 컨테이너 stdout (JSON 한 줄씩, 20MB × 5 회전) | `docker compose --profile collector logs -f collector` |
+| cron 넣기 결과 | `~/app/logs/enqueue.log` (JSON 한 줄씩) | `tail ~/app/logs/enqueue.log` |
+| 실행 이력 | DB `collection_run`, 실패는 `collection_failure` | 아래 SQL |
+| 백업 | `~/app/backup/backup.log` | |
+
+워커 로그 필드:
+
+| 필드 | 뜻 |
+|---|---|
+| `ts`, `level`, `logger`, `msg` | 시각(KST), 수준, 모듈, 메시지 |
+| `job_type`, `job_id`, `run_id`, `attempt` | 작업 처리 중인 로그에 자동으로 붙음 |
+| `event` | `job_start`, `job_done`(`status`, `duration_ms`, `total_count`, `success_count`), `job_gave_up`, `ls_retry`(`tr_cd`, `retry_attempt`, `delay_sec`), `ls_retry_exhausted`, `target_failed`(`stock_code`, `error_code`), `enqueued`, `backfill_enqueued` |
+
+자주 쓰는 확인:
+
+```bash
+# 경고 이상만
+docker compose --profile collector logs --no-log-prefix collector | grep -E '"level": "(WARNING|ERROR)"'
+# LS 재시도가 얼마나 나는지
+docker compose --profile collector logs --no-log-prefix collector | grep -c '"event": "ls_retry"'
+```
+
+```sql
+-- 최근 실행
+SELECT job_name, target_date, status, total_count, success_count, finished_at - started_at AS took
+FROM collection_run ORDER BY id DESC LIMIT 20;
+-- 미해결 실패
+SELECT r.job_name, f.target_key, f.error_code, f.retry_count, f.created_at
+FROM collection_failure f JOIN collection_run r ON r.id = f.run_id
+WHERE f.resolved_at IS NULL ORDER BY f.id DESC LIMIT 50;
+```
+
+DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-through-iap -- -L 15432:localhost:5432 -N` → `localhost:15432`
+
+## 모니터링 (다음 단계: Prometheus·Grafana)
+
+지금 로그 형식과 실행 이력은 아래 구성을 붙일 수 있게 맞춰 두었다.
+
+| 무엇 | 도구 | 출처 |
+|---|---|---|
+| 로그 검색·집계 | Loki + Promtail(또는 Grafana Alloy) | Docker 로그의 JSON 필드 (`event`, `level`, `job_type`, `duration_ms` ...) |
+| 수집 지표 | Prometheus | 수집기에 `/metrics` 추가 (작업 수·소요 시간·실패 수·LS 재시도 수·큐 길이) |
+| DB·Redis·서버 | postgres_exporter, redis_exporter, node_exporter | |
+| 대시보드·알림 | Grafana | Prometheus·Loki + PostgreSQL(`collection_run`, `collection_failure`) 직접 조회 |
+
+- 모니터링 화면도 외부에 열지 않고 IAP 터널로만 본다
+- 알림 후보: 그날 `ls.investor_flow`가 SUCCESS가 아님, 미해결 실패 급증, `ls_retry` 급증, 큐 적체, 디스크 사용률
