@@ -50,3 +50,17 @@ def test_secrets_are_masked_in_logs():
     message = record.getMessage()
     for leaked in ["super-secret-value", "abc.def", "XYZ123", "9999"]:
         assert leaked not in message
+
+
+def test_settings_require_credentials_from_env(monkeypatch):
+    """계정 정보는 기본값 없이 .env(환경 변수)에서만 온다. 없으면 바로 실패한다."""
+    import pydantic
+
+    from finminer_collector.config import Settings
+
+    for key in ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "REDIS_PASSWORD"]:
+        monkeypatch.delenv(key, raising=False)
+    with pytest.raises(pydantic.ValidationError) as excinfo:
+        Settings(_env_file=None)
+    missing = {e["loc"][0] for e in excinfo.value.errors()}
+    assert missing == {"postgres_db", "postgres_user", "postgres_password", "redis_password"}

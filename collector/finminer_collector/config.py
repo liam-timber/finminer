@@ -16,15 +16,17 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    # 계정 정보는 기본값 없이 .env에서만 읽는다. 없으면 시작할 때 바로 오류 (코드에 계정 이름을 두지 않음)
+    postgres_db: str
+    postgres_user: str
+    postgres_password: SecretStr
+    redis_password: SecretStr
+
+    # 접속 위치는 표준값. 서버·컨테이너 환경에서 다르면 .env로 덮어쓴다
     postgres_host: str = "localhost"
     postgres_port: int = 5432
-    postgres_db: str = "finminer"
-    postgres_user: str = "finminer"
-    postgres_password: SecretStr = SecretStr("")
-
     redis_host: str = "localhost"
     redis_port: int = 6379
-    redis_password: SecretStr = SecretStr("")
 
     # 작업 큐
     job_stream: str = "job:collect"
