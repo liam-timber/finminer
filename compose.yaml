@@ -8,7 +8,8 @@ services:
       - 'TZ=Asia/Seoul'
       - 'PGTZ=Asia/Seoul'
     ports:
-      - '127.0.0.1:5432:5432'
+      # 바인딩 주소는 127.0.0.1 고정 (외부 노출 방지). 포트 번호만 .env에서
+      - '127.0.0.1:${POSTGRES_PORT:?POSTGRES_PORT를 .env에 넣으세요}:5432'
     volumes:
       - 'pgdata:/var/lib/postgresql/data'
     restart: unless-stopped
@@ -37,7 +38,7 @@ services:
         --maxmemory 512mb
         --maxmemory-policy volatile-lru
     ports:
-      - '127.0.0.1:6379:6379'
+      - '127.0.0.1:${REDIS_PORT:?REDIS_PORT를 .env에 넣으세요}:6379'
     volumes:
       - 'redisdata:/data'
     restart: unless-stopped
