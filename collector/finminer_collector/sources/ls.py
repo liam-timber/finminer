@@ -3,9 +3,11 @@
 - 토큰: /oauth2/token으로 발급해 Redis(token:ls)에 만료 전까지 두고 모든 워커가 함께 쓴다.
   동시에 여러 워커가 발급하지 않도록 잠금을 건다. 401이면 한 번 새로 발급해 다시 호출한다.
 - 허용 TR: (경로, tr_cd) 쌍으로 등록한 조회 TR만 호출한다. 주문·정정·취소 경로는 요청 자체를 막는다 (#39).
-- 호출 제한: TR마다 한도가 달라 rate:LS:<tr_cd>로 따로 센다. 한도 값은 LS 공지로 확인해서 넣는다 (확인 필요).
+- 호출 제한: TR마다 한도가 달라 rate:LS:<tr_cd>로 따로 센다. 한도는 LS TR 명세의 transactionPerSec 기준.
 - 연속 조회: 응답 헤더 tr_cont=Y면 tr_cont_key로 다음 페이지를 받는다.
-- 응답 rsp_cd가 00000이 아니면 LsApiError. 워커의 재시도 대상이 된다.
+- 일시 오류 재시도: 타임아웃·연결 끊김, HTTP 429·5xx, 깨진 응답, 호출 한도 초과 응답은 지수 백오프(+지터)로
+  같은 요청을 다시 보낸다 (최대 RETRY_MAX_ATTEMPTS번). 재시도할 때도 호출 제한 버킷을 다시 거친다.
+- 그 밖의 rsp_cd 오류(잘못된 요청 등)는 다시 보내도 같으므로 바로 LsApiError. 호출한 작업이 실패로 기록한다.
 
 토큰 발급 요청 형식(grant_type, appkey, appsecretkey, scope=oob)은 LS 문서 기준으로 맞췄다 (실호출로 확인 필요).
 """
@@ -13,6 +15,8 @@
 from __future__ import annotations
 
 import logging
+import random
+import re
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -34,6 +38,14 @@ TOKEN_PATH = "/oauth2/token"
 TOKEN_REFRESH_MARGIN_SEC = 300
 SUCCESS_CODE = "00000"
 
+# 일시 오류 재시도. 1, 2, 4, 8초(각각 50~100% 지터)를 기다리며 최대 5번 보낸다
+RETRY_MAX_ATTEMPTS = 5
+RETRY_BASE_SEC = 1.0
+RETRY_MAX_SEC = 30.0
+RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+# 호출 한도 초과 응답. LS 명세에 코드가 없어 메시지로 판단한다 (실제 rsp_cd는 로그로 확인 필요)
+RATE_LIMITED_MSG = re.compile(r"초당|전송\s*건수|요청\s*건수|TPS", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class TrSpec:
@@ -44,10 +56,11 @@ class TrSpec:
 
 # 조회 전용으로 확인한 TR만. 새 TR을 넣을 때는 주문·정정·취소 계열이 아닌지 명세로 확인한다
 ALLOWED_TRS: dict[str, TrSpec] = {
-    # 한도는 확인 전이라 보수적으로 초당 1회
-    "t9945": TrSpec("t9945", "/stock/market-data", RateLimit(capacity=1, refill_per_sec=1.0)),  # 종목 마스터
-    "t8410": TrSpec("t8410", "/stock/chart", RateLimit(capacity=1, refill_per_sec=1.0)),        # 일·주·월봉
-    "t1717": TrSpec("t1717", "/stock/frgr-itt", RateLimit(capacity=1, refill_per_sec=1.0)),     # 투자자별 매매
+    # LS 명세 transactionPerSec: t9945 2, t8410 1, t1717 1.
+    # 네트워크 지연으로 서버에서 두 요청이 같은 1초에 잡히지 않게 한도의 90%로 둔다. t9945는 #13에서 정한다
+    "t9945": TrSpec("t9945", "/stock/market-data", RateLimit(capacity=1, refill_per_sec=0.9)),  # 종목 마스터
+    "t8410": TrSpec("t8410", "/stock/chart", RateLimit(capacity=1, refill_per_sec=0.9)),        # 일·주·월봉
+    "t1717": TrSpec("t1717", "/stock/frgr-itt", RateLimit(capacity=1, refill_per_sec=0.9)),     # 투자자별 매매
 }
 
 
@@ -63,6 +76,14 @@ class LsConfigError(RuntimeError):
     pass
 
 
+class _TokenExpired(Exception):
+    pass
+
+
+class LsRetryableError(RuntimeError):
+    """다시 보내면 될 수 있는 오류 (재시도 한도를 넘기면 이 예외로 끝난다)."""
+
+
 @dataclass
 class LsResponse:
     tr_cd: str
@@ -76,7 +97,14 @@ class LsResponse:
 
 
 class LsClient:
-    def __init__(self, redis_client: redis.Redis, settings: Settings, http: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        redis_client: redis.Redis,
+        settings: Settings,
+        http: httpx.Client | None = None,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         if not (settings.ls_app_key and settings.ls_app_secret and settings.ls_base_url):
             raise LsConfigError("LS_APP_KEY, LS_APP_SECRET, LS_BASE_URL을 .env에 넣으세요")
         self._redis = redis_client
@@ -84,6 +112,7 @@ class LsClient:
         self._app_secret = settings.ls_app_secret.get_secret_value()
         self._http = http or httpx.Client(base_url=settings.ls_base_url, timeout=httpx.Timeout(15.0, connect=5.0))
         self._buckets = {tr: TokenBucket(redis_client, f"{SOURCE}:{tr}", spec.rate) for tr, spec in ALLOWED_TRS.items()}
+        self._sleep = sleep
 
     # ── 토큰 ─────────────────────────────────────────────
 
@@ -131,18 +160,45 @@ class LsClient:
     # ── TR 호출 ──────────────────────────────────────────
 
     def call(self, tr_cd: str, in_block: dict[str, Any], *, tr_cont: str = "N", tr_cont_key: str = "") -> LsResponse:
-        """TR 한 번 호출. in_block은 {"<tr_cd>InBlock": {...}} 형태의 요청 본문."""
+        """TR 한 번 호출. in_block은 {"<tr_cd>InBlock": {...}} 형태의 요청 본문.
+
+        일시 오류는 기다렸다가 다시 보낸다. 401은 토큰을 한 번 새로 받아 다시 보낸다 (재시도 횟수에 넣지 않음).
+        """
         spec = ALLOWED_TRS.get(tr_cd)
         if spec is None:
             raise ForbiddenEndpointError(f"LS: 허용 목록에 없는 TR {tr_cd}")
 
-        for attempt in (1, 2):
-            self._buckets[tr_cd].acquire()
+        attempt = 0
+        token_refreshed = False
+        while True:
+            attempt += 1
+            try:
+                return self._send(spec, in_block, tr_cont, tr_cont_key)
+            except _TokenExpired:
+                if token_refreshed:
+                    raise LsApiError(tr_cd, "401", "토큰을 새로 받아도 401") from None
+                log.warning("LS 401, 토큰 재발급 후 재시도: %s", tr_cd)
+                self._redis.delete(TOKEN_KEY)
+                token_refreshed = True
+                attempt -= 1
+            except LsRetryableError as e:
+                if attempt >= RETRY_MAX_ATTEMPTS:
+                    log.error("LS %s 재시도 %d번 모두 실패: %s", tr_cd, attempt, e)
+                    raise
+                delay = min(RETRY_MAX_SEC, RETRY_BASE_SEC * 2 ** (attempt - 1)) * random.uniform(0.5, 1.0)
+                log.warning("LS %s 일시 오류, %.1f초 뒤 재시도 (%d/%d): %s",
+                            tr_cd, delay, attempt, RETRY_MAX_ATTEMPTS, e)
+                self._sleep(delay)
+
+    def _send(self, spec: TrSpec, in_block: dict[str, Any], tr_cont: str, tr_cont_key: str) -> LsResponse:
+        tr_cd = spec.tr_cd
+        self._buckets[tr_cd].acquire()
+        try:
             response = self._http.post(
                 spec.path,
                 headers={
                     "content-type": "application/json; charset=utf-8",
-                    "authorization": f"Bearer {self.access_token(force_refresh=attempt == 2)}",
+                    "authorization": f"Bearer {self.access_token()}",
                     "tr_cd": tr_cd,
                     "tr_cont": tr_cont,
                     "tr_cont_key": tr_cont_key,
@@ -150,17 +206,25 @@ class LsClient:
                 },
                 json=in_block,
             )
-            if response.status_code == 401 and attempt == 1:
-                log.warning("LS 401, 토큰 재발급 후 재시도: %s", tr_cd)
-                self._redis.delete(TOKEN_KEY)
-                continue
-            response.raise_for_status()
-            break
+        except httpx.TransportError as e:  # 타임아웃, 연결 끊김 등
+            raise LsRetryableError(f"{type(e).__name__}: {e}") from e
 
-        body = response.json()
+        if response.status_code == 401:
+            raise _TokenExpired()
+        if response.status_code in RETRYABLE_STATUS:
+            raise LsRetryableError(f"HTTP {response.status_code}")
+        response.raise_for_status()  # 그 밖의 4xx는 다시 보내도 같다
+
+        try:
+            body = response.json()
+        except ValueError as e:
+            raise LsRetryableError("응답 JSON을 읽을 수 없음") from e
         rsp_cd = body.get("rsp_cd")
         if rsp_cd != SUCCESS_CODE:
-            raise LsApiError(tr_cd, rsp_cd, body.get("rsp_msg"))
+            rsp_msg = body.get("rsp_msg") or ""
+            if RATE_LIMITED_MSG.search(rsp_msg):
+                raise LsRetryableError(f"호출 한도 초과 응답 {rsp_cd} {rsp_msg}")
+            raise LsApiError(tr_cd, rsp_cd, rsp_msg)
         return LsResponse(
             tr_cd=tr_cd,
             body=body,

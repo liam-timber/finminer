@@ -1,0 +1,216 @@
+"""투자자별 일별 순매수 수집 (LS t1717 → daily_investor_flow, #27).
+
+- 요청: gubun=0(일간 순매수), exchgubun=K(KRX 기준). 응답은 최근 날짜부터 내림차순.
+- 한 번에 최대 약 250거래일만 오고 연속 조회(tr_cont)가 없다. 그래서 기간을 뒤에서부터 잘라 여러 번 부른다:
+  받은 가장 오래된 날짜 하루 전을 다음 todt로.
+- 한 날짜의 tjj 값이 전부 0이면 저장하지 않는다. 2003년 이전처럼 제공되지 않는 날인데
+  0으로 넣으면 "순매수 0"으로 잘못 읽힌다.
+- 합계 항목(기관계·외국인계·기타계)도 원본 그대로 저장하고, 개별 합과 다르면 경고만 남긴다 (원천은 고치지 않음).
+
+작업: ls.investor_flow
+  params: {"stock_codes": ["005930", ...] (없으면 그날 상장 중인 전 종목), "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}
+  from/to가 없으면 작업의 target_date 하루.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any
+
+import psycopg
+
+from .db import stock_periods, upsert
+from .jobqueue import JobContext, JobResult
+from .jobs import register
+from .sources.ls import LsClient
+
+log = logging.getLogger(__name__)
+
+TR_CD = "t1717"
+SOURCE = "LS"
+JOB_TYPE = "ls.investor_flow"
+MAX_WINDOWS = 200  # 기간 자르기 무한 반복 방지 (250거래일 × 200 ≈ 200년)
+
+# LS tjj 코드 → investor_type (V2 CHECK 제약과 같은 값). 명세: tr_cd/ LS t1717 OutBlock
+INVESTOR_CODES: dict[str, str] = {
+    "0000": "PRIVATE_EQUITY",        # 사모펀드
+    "0001": "FINANCIAL_INVESTMENT",  # 증권
+    "0002": "INSURANCE",             # 보험
+    "0003": "INVESTMENT_TRUST",      # 투신
+    "0004": "BANK",                  # 은행
+    "0005": "OTHER_FINANCIAL",       # 종금
+    "0006": "PENSION_FUND",          # 기금
+    "0007": "OTHER_CORPORATION",     # 기타법인
+    "0008": "INDIVIDUAL",            # 개인
+    "0009": "REGISTERED_FOREIGN",    # 등록외국인
+    "0010": "UNREGISTERED_FOREIGN",  # 미등록외국인
+    "0011": "STATE",                 # 국가외
+    "0018": "INSTITUTION_TOTAL",     # 기관계 = 0000~0006
+    "0016": "FOREIGN_TOTAL",         # 외인계 = 0009 + 0010
+    "0017": "OTHER_TOTAL",           # 기타계 = 0007 + 0011
+}
+
+# 합계 항목 = 개별 항목 합 (실측 확인: 2026-12-21 005930)
+SUM_RULES: dict[str, tuple[str, ...]] = {
+    "0018": ("0000", "0001", "0002", "0003", "0004", "0005", "0006"),
+    "0016": ("0009", "0010"),
+    "0017": ("0007", "0011"),
+}
+# 모든 매수 = 모든 매도이므로 네 그룹 순매수 합은 0
+ZERO_SUM_GROUPS = ("0018", "0016", "0017", "0008")
+
+
+@dataclass(frozen=True)
+class FlowDay:
+    trade_date: date
+    net_volume: dict[str, int]          # tjj 코드 → 순매수량
+    avg_price: dict[str, int | None]    # tjj 코드 → 단가 (0이면 None)
+
+    def check_sums(self) -> list[str]:
+        """합계 항목이 개별 합과 다르면 설명 문자열 목록."""
+        problems = []
+        for total, parts in SUM_RULES.items():
+            expected = sum(self.net_volume[p] for p in parts)
+            if self.net_volume[total] != expected:
+                problems.append(f"tjj{total}={self.net_volume[total]} != 합 {expected}")
+        group_sum = sum(self.net_volume[g] for g in ZERO_SUM_GROUPS)
+        if group_sum != 0:
+            problems.append(f"기관계+외국인계+기타계+개인 = {group_sum} (0이어야 함)")
+        return problems
+
+
+def parse_out_block(out_block: Sequence[dict[str, Any]]) -> list[FlowDay]:
+    """t1717OutBlock 행들을 FlowDay로. 값이 전부 0인 날은 뺀다."""
+    days = []
+    for row in out_block:
+        net = {code: int(row[f"tjj{code}_vol"]) for code in INVESTOR_CODES}
+        dan = {code: int(row[f"tjj{code}_dan"]) for code in INVESTOR_CODES}
+        if not any(net.values()) and not any(dan.values()):
+            continue
+        days.append(FlowDay(
+            trade_date=datetime.strptime(row["date"], "%Y%m%d").date(),
+            net_volume=net,
+            avg_price={code: (v if v > 0 else None) for code, v in dan.items()},
+        ))
+    return days
+
+
+def fetch_range(client: LsClient, stock_code: str, start: date, end: date) -> list[FlowDay]:
+    """start~end(포함) 일별 순매수. 응답 한도(약 250거래일) 때문에 기간을 뒤에서부터 잘라 부른다."""
+    result: dict[date, FlowDay] = {}
+    todt = end
+    for _ in range(MAX_WINDOWS):
+        if todt < start:
+            break
+        response = client.call(TR_CD, {"t1717InBlock": {
+            "shcode": stock_code, "gubun": "0",
+            "fromdt": start.strftime("%Y%m%d"), "todt": todt.strftime("%Y%m%d"),
+            "exchgubun": "K",
+        }})
+        rows = response.body.get("t1717OutBlock") or []
+        if not rows:
+            break
+        for day in parse_out_block(rows):
+            if start <= day.trade_date <= end:
+                result[day.trade_date] = day
+        oldest = min(datetime.strptime(r["date"], "%Y%m%d").date() for r in rows)
+        if oldest <= start:
+            break
+        todt = oldest - timedelta(days=1)
+    else:
+        raise RuntimeError(f"t1717 기간 자르기가 {MAX_WINDOWS}번을 넘음: {stock_code} {start}~{end}")
+    return [result[d] for d in sorted(result)]
+
+
+def to_rows(stock_id: int, days: Sequence[FlowDay]) -> list[dict[str, Any]]:
+    return [
+        {
+            "stock_id": stock_id,
+            "trade_date": day.trade_date,
+            "investor_type": investor_type,
+            "net_volume": day.net_volume[code],
+            "avg_price": day.avg_price[code],
+            "source": SOURCE,
+        }
+        for day in days
+        for code, investor_type in INVESTOR_CODES.items()
+    ]
+
+
+def save(conn: psycopg.Connection, stock_code: str, days: Sequence[FlowDay]) -> int:
+    """날짜마다 그날 그 코드였던 종목(stock_id)에 저장한다. 종목코드 재사용 대비 (생존자 편향 방지)."""
+    periods = stock_periods(conn, stock_code)
+    by_stock: dict[int, list[FlowDay]] = {}
+    skipped = 0
+    for day in days:
+        problems = day.check_sums()
+        if problems:
+            log.warning("t1717 합계 불일치 %s %s: %s", stock_code, day.trade_date, "; ".join(problems))
+        stock_id = next((p.id for p in periods if p.active_on(day.trade_date)), None)
+        if stock_id is None:
+            skipped += 1
+            continue
+        by_stock.setdefault(stock_id, []).append(day)
+    if skipped:
+        log.warning("t1717 %s: 상장 기간에 맞는 종목이 없어 %d일 건너뜀", stock_code, skipped)
+    count = 0
+    for stock_id, stock_days in by_stock.items():
+        count += upsert(conn, "daily_investor_flow", to_rows(stock_id, stock_days),
+                        ["stock_id", "trade_date", "investor_type"],
+                        update_columns=["net_volume", "avg_price", "source", "collected_at"])
+    return count
+
+
+# ── 작업 핸들러 ─────────────────────────────────────────
+
+# 테스트에서 가짜 LS 클라이언트로 바꿔 끼운다
+client_factory: Callable[[JobContext], LsClient] = lambda ctx: LsClient(ctx.redis, ctx.settings)  # noqa: E731
+
+
+def _date_param(value: str | None, fallback: date | None, name: str) -> date:
+    if value:
+        return date.fromisoformat(value)
+    if fallback is None:
+        raise ValueError(f"{JOB_TYPE}: params.{name} 또는 target_date가 필요합니다")
+    return fallback
+
+
+@register(JOB_TYPE)
+def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
+    start = _date_param(params.get("from"), ctx.job.target_date_value, "from")
+    end = _date_param(params.get("to"), ctx.job.target_date_value, "to")
+    if start > end:
+        raise ValueError(f"{JOB_TYPE}: from({start})이 to({end})보다 늦습니다")
+
+    codes: list[str] = params.get("stock_codes") or _active_codes(ctx.conn, end)
+    client = client_factory(ctx)
+    success = 0
+    try:
+        for code in codes:
+            try:
+                days = fetch_range(client, code, start, end)
+                save(ctx.conn, code, days)
+                success += 1
+            except Exception as e:  # noqa: BLE001 - 종목 하나 실패는 기록하고 다음 종목으로
+                log.warning("t1717 실패 %s: %s", code, e)
+                ctx.record_failure(code, tr_id=TR_CD, error_code=type(e).__name__, error_message=str(e))
+    finally:
+        client.close()
+    return JobResult(total_count=len(codes), success_count=success)
+
+
+def _active_codes(conn: psycopg.Connection, as_of: date) -> list[str]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT stock_code FROM stock
+            WHERE (listed_date IS NULL OR listed_date <= %(d)s)
+              AND (delisted_date IS NULL OR delisted_date > %(d)s)
+            ORDER BY stock_code
+            """,
+            {"d": as_of},
+        )
+        return [code for (code,) in cur.fetchall()]

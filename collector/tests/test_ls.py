@@ -120,3 +120,86 @@ def test_paginate_follows_tr_cont_and_next_block(redis_client, ls_settings, fake
 def test_missing_ls_settings_fail_fast(redis_client, settings):
     with pytest.raises(LsConfigError):
         LsClient(redis_client, settings)
+
+
+# ── 일시 오류 재시도 ────────────────────────────────────
+
+class FlakyLs:
+    """정해 둔 오류를 차례로 낸 뒤 성공하는 가짜 LS. 오류 항목: 상태 코드(int), 예외, 본문(dict), "badjson"."""
+
+    def __init__(self, failures) -> None:
+        self.failures = list(failures)
+        self.tr_requests = 0
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/token":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        self.tr_requests += 1
+        if self.failures:
+            failure = self.failures.pop(0)
+            if isinstance(failure, Exception):
+                raise failure
+            if isinstance(failure, int):
+                return httpx.Response(failure, json={})
+            if failure == "badjson":
+                return httpx.Response(200, content=b"<html>gateway</html>")
+            return httpx.Response(200, json=failure)
+        return httpx.Response(200, json={"rsp_cd": "00000", "t1717OutBlock": []})
+
+
+def _flaky_client(redis_client, ls_settings, flaky, sleeps):
+    from finminer_collector.ratelimit import RateLimit
+    http = httpx.Client(base_url="https://ls.invalid", transport=httpx.MockTransport(flaky.handler))
+    client = LsClient(redis_client, ls_settings, http=http, sleep=sleeps.append)
+    client._buckets["t1717"]._limit = RateLimit(capacity=1000, refill_per_sec=1000)
+    return client
+
+
+def test_transient_errors_are_retried_with_backoff(redis_client, ls_settings):
+    flaky = FlakyLs([
+        httpx.ReadTimeout("timeout"),
+        httpx.ConnectError("reset"),
+        503,
+        "badjson",
+    ])
+    sleeps: list[float] = []
+    response = _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
+    assert response.body["rsp_cd"] == "00000"
+    assert flaky.tr_requests == 5
+    # 1, 2, 4, 8초 × 지터(50~100%)
+    assert len(sleeps) == 4
+    for slept, base in zip(sleeps, [1, 2, 4, 8]):
+        assert base * 0.5 <= slept <= base
+
+
+def test_rate_limited_response_is_retried(redis_client, ls_settings):
+    flaky = FlakyLs([429, {"rsp_cd": "IGW00201", "rsp_msg": "초당 전송건수를 초과하였습니다."}])
+    sleeps: list[float] = []
+    _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
+    assert flaky.tr_requests == 3 and len(sleeps) == 2
+
+
+def test_gives_up_after_max_attempts(redis_client, ls_settings):
+    from finminer_collector.sources.ls import RETRY_MAX_ATTEMPTS, LsRetryableError
+    flaky = FlakyLs([502] * 10)
+    sleeps: list[float] = []
+    with pytest.raises(LsRetryableError):
+        _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
+    assert flaky.tr_requests == RETRY_MAX_ATTEMPTS
+    assert len(sleeps) == RETRY_MAX_ATTEMPTS - 1
+
+
+def test_bad_request_is_not_retried(redis_client, ls_settings):
+    flaky = FlakyLs([{"rsp_cd": "IGW00121", "rsp_msg": "유효하지 않은 요청"}])
+    sleeps: list[float] = []
+    with pytest.raises(LsApiError):
+        _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
+    assert flaky.tr_requests == 1 and sleeps == []
+
+
+def test_other_4xx_is_not_retried(redis_client, ls_settings):
+    flaky = FlakyLs([400])
+    sleeps: list[float] = []
+    with pytest.raises(httpx.HTTPStatusError):
+        _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
+    assert flaky.tr_requests == 1 and sleeps == []
