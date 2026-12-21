@@ -123,15 +123,20 @@ for name, role in [
 
 # ───────────────────────── 스냅샷 일정 ─────────────────────────
 
-# 데이터 디스크용. 콘솔에서 고른 값 그대로: 21:00 UTC(= 06:00 KST), 멀티 리전 asia 저장
+# 데이터 디스크용: 19:00 UTC(= 04:00 KST, 03:30 pg_dump 다음), 7일, 서울 리전 저장.
+# guest_flush는 끈다. 켜면 VM에 guest flush 구성이 없어 매일 실패한다 (#67, 12-18~21 스냅샷 0개).
+# 스냅샷 일정은 생성 후 수정할 수 없으므로 설정을 바꾸려면 새 이름으로 만들고 연결을 옮긴다.
 daily_snapshot = gcp.compute.ResourcePolicy(
-    "finminer-daily",
-    name="finminer-daily",
+    "finminer-data-daily",
+    name="finminer-data-daily",
     region=region,
     snapshot_schedule_policy={
-        "schedule": {"daily_schedule": {"days_in_cycle": 1, "start_time": "21:00"}},
-        "retention_policy": {"max_retention_days": 7},
-        "snapshot_properties": {"guest_flush": True, "storage_locations": "asia"},
+        "schedule": {"daily_schedule": {"days_in_cycle": 1, "start_time": "19:00"}},
+        "retention_policy": {
+            "max_retention_days": 7,
+            "on_source_disk_delete": "KEEP_AUTO_SNAPSHOTS",
+        },
+        "snapshot_properties": {"guest_flush": False, "storage_locations": region},
     },
     deletion_policy="DELETE",
     opts=protect,
@@ -187,18 +192,20 @@ data_disk = gcp.compute.Disk(
     type="pd-balanced",
     size=30,
     physical_block_size_bytes=4096,
-    resource_policies=[daily_snapshot.self_link],
     deletion_policy="DELETE",
-    opts=protect,
+    # 스냅샷 일정 연결은 아래 DiskResourcePolicyAttachment로만 관리한다.
+    # 디스크의 resource_policies를 직접 바꾸면 디스크 교체(데이터 삭제)로 이어질 수 있다.
+    opts=protected(ignore_changes=["resourcePolicies"]),
 )
 
+# 디스크에는 스냅샷 일정을 하나만 붙일 수 있으므로, 일정을 바꿀 때는 기존 연결을 먼저 지운다
 gcp.compute.DiskResourcePolicyAttachment(
     "data-disk-finminer-daily",
     disk=data_disk.name,
     name=daily_snapshot.name,
     zone=zone,
     deletion_policy="DELETE",
-    opts=protect,
+    opts=protected(delete_before_replace=True),
 )
 gcp.compute.DiskResourcePolicyAttachment(
     "boot-disk-default-schedule",
@@ -343,6 +350,36 @@ disk_usage_alert(
         "부팅 디스크 정리: sudo journalctl --vacuum-size=200M, sudo apt-get clean, "
         "docker image prune. 부족하면 infra 코드에서 boot-disk size 증설"
     ),
+)
+
+# 예약 스냅샷이 실패하면 바로 안다 (#67: guest flush 오류로 3일간 조용히 실패했음)
+gcp.monitoring.AlertPolicy(
+    "snapshot-failure-alert",
+    display_name="finminer-snapshot-failed",
+    combiner="OR",
+    conditions=[{
+        "display_name": "Scheduled snapshot error log",
+        "condition_matched_log": {
+            "filter": (
+                'protoPayload.methodName="ScheduledSnapshots" AND severity>=ERROR'
+            ),
+        },
+    }],
+    # 로그 기반 알림은 알림 빈도 제한이 필수. 같은 사건은 1시간에 한 번만, 하루 뒤 자동 종료
+    alert_strategy={
+        "notification_rate_limit": {"period": "3600s"},
+        "auto_close": "86400s",
+    },
+    documentation={
+        "subject": "finminer-snapshot-failed",
+        "content": (
+            "예약 스냅샷 실패. 로그 탐색기에서 protoPayload.methodName=\"ScheduledSnapshots\" 오류 메시지 확인. "
+            "스냅샷 일정 설정 변경은 새 일정을 만들어 연결을 옮긴다 (일정은 수정 불가)."
+        ),
+    },
+    notification_channels=[alert_channel],
+    deletion_policy="DELETE",
+    opts=protect,
 )
 
 pulumi.export("vm_name", vm.name)
