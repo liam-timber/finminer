@@ -56,31 +56,39 @@ CREATE TRIGGER trg_company_updated_at BEFORE UPDATE ON company
 
 CREATE TABLE stock (
     id                INTEGER      GENERATED ALWAYS AS IDENTITY,
-    company_id        INTEGER      NOT NULL,
+    company_id        INTEGER      NULL,
     stock_code        VARCHAR(6)   NOT NULL,
     isin              VARCHAR(12)  NOT NULL,
     name              VARCHAR(100) NOT NULL,
     market            VARCHAR(10)  NOT NULL,
     industry_id       INTEGER      NULL,
     stock_type        VARCHAR(10)  NOT NULL,
-    listed_date       DATE         NOT NULL,
+    listed_date       DATE         NULL,
     delisted_date     DATE         NULL,
     delisting_reason  VARCHAR(200) NULL,
+    source            VARCHAR(10)  NOT NULL,
     created_at        TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT pk_stock PRIMARY KEY (id),
-    CONSTRAINT uk_stock_isin UNIQUE (isin),
     CONSTRAINT uk_stock_code_listed UNIQUE (stock_code, listed_date),
     CONSTRAINT fk_stock_company  FOREIGN KEY (company_id)  REFERENCES company (id),
     CONSTRAINT fk_stock_industry FOREIGN KEY (industry_id) REFERENCES industry (id),
     CONSTRAINT chk_stock_stock_code CHECK (char_length(stock_code) = 6),
     CONSTRAINT chk_stock_isin       CHECK (char_length(isin) = 12),
     CONSTRAINT chk_stock_market     CHECK (market IN ('KOSPI', 'KOSDAQ')),
-    CONSTRAINT chk_stock_stock_type CHECK (stock_type IN ('COMMON', 'PREFERRED'))
+    CONSTRAINT chk_stock_stock_type CHECK (stock_type IN ('COMMON', 'PREFERRED', 'REIT', 'SPAC', 'OTHER')),
+    CONSTRAINT chk_stock_source     CHECK (source IN ('DATA_GO_KR', 'LS', 'DART', 'NAVER', 'CALC'))
 );
-CREATE INDEX idx_stock_code ON stock (stock_code);
+-- 상장 중인 종목끼리 종목코드 유일 (t9945 upsert 키). 폐지 후 재사용된 코드는 delisted_date로 구분
+CREATE UNIQUE INDEX uk_stock_code_active ON stock (stock_code) WHERE delisted_date IS NULL;
+-- 종목코드 조회는 uk_stock_code_listed (stock_code, listed_date) 인덱스가 맡는다
+-- ISIN은 단축코드에서 만들어져 종목코드 재사용 시 같을 수 있어 유일 제약 없이 조회용 인덱스만
+CREATE INDEX idx_stock_isin ON stock (isin);
 CREATE INDEX idx_stock_company ON stock (company_id);
-COMMENT ON TABLE stock IS '종목 마스터 (현재값). 상장폐지 종목도 삭제하지 않음';
+COMMENT ON TABLE stock IS '종목 마스터 (현재값). 상장폐지 종목도 삭제하지 않음. 1차 출처 LS t9945, ETF 제외';
+COMMENT ON COLUMN stock.company_id IS 'DART 고유번호 매핑 후 채움. 매핑 전·회사가 없으면 NULL';
+COMMENT ON COLUMN stock.listed_date IS '상장일. t9945에 없어 NULL로 시작, t8410 첫 거래일 또는 상장일 출처로 채움';
+COMMENT ON COLUMN stock.stock_type IS '단축코드 끝자리·종목명으로 추정, 안 되면 OTHER';
 COMMENT ON COLUMN stock.stock_code IS '단축코드';
 COMMENT ON COLUMN stock.isin IS '표준코드';
 COMMENT ON COLUMN stock.name IS '현재 종목명';
@@ -128,19 +136,27 @@ CREATE TABLE daily_price (
     close_price    INTEGER     NOT NULL,
     base_price     INTEGER     NULL,
     volume         BIGINT      NULL,
-    trading_value  BIGINT      NULL,
-    market_cap     BIGINT      NULL,
-    listed_shares  BIGINT      NULL,
-    source         VARCHAR(10) NOT NULL,
+    trading_value      BIGINT       NULL,
+    trading_value_mil  BIGINT       NULL,
+    market_cap         BIGINT       NULL,
+    listed_shares      BIGINT       NULL,
+    ls_jongchk         SMALLINT     NULL,
+    ls_pricechk        SMALLINT     NULL,
+    ls_rate            NUMERIC(8,2) NULL,
+    source             VARCHAR(10)  NOT NULL,
     collected_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT pk_daily_price PRIMARY KEY (stock_id, trade_date),
     CONSTRAINT chk_daily_price_source CHECK (source IN ('DATA_GO_KR', 'LS', 'DART', 'NAVER', 'CALC'))
 );
 CREATE INDEX idx_daily_price_date ON daily_price (trade_date);
-COMMENT ON TABLE daily_price IS '원주가 일봉 (수정 전). 물리 FK 없음';
+COMMENT ON TABLE daily_price IS '원주가 일봉 (수정 전, KRX 기준). 주봉·월봉은 저장하지 않고 계산. 물리 FK 없음';
 COMMENT ON COLUMN daily_price.base_price IS '기준가 (수정 계수 검증용)';
 COMMENT ON COLUMN daily_price.volume IS '거래량(주)';
-COMMENT ON COLUMN daily_price.trading_value IS '거래대금(원)';
+COMMENT ON COLUMN daily_price.trading_value IS '거래대금(원). 원 단위가 정확한 출처일 때만';
+COMMENT ON COLUMN daily_price.trading_value_mil IS '거래대금(백만 원). LS t8410 value 원본 단위';
+COMMENT ON COLUMN daily_price.ls_jongchk IS 'LS t8410 jongchk 원본 (권리락·분할 등 이벤트 표시로 보임, 확인 필요)';
+COMMENT ON COLUMN daily_price.ls_pricechk IS 'LS t8410 pricechk 원본 (확인 필요)';
+COMMENT ON COLUMN daily_price.ls_rate IS 'LS t8410 rate 원본 (수정 비율로 보임, 확인 필요)';
 COMMENT ON COLUMN daily_price.market_cap IS '시가총액(원)';
 COMMENT ON COLUMN daily_price.listed_shares IS '상장주식수';
 
