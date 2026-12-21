@@ -11,11 +11,9 @@ import logging
 import signal
 from datetime import date
 
-import redis
-
 from .config import get_settings
 from .db import create_pool
-from .jobqueue import Job, JobQueue, Worker
+from .jobqueue import Job, JobQueue, Worker, connect_redis
 from .jobs import HANDLERS
 from .log import setup_logging
 
@@ -23,15 +21,6 @@ log = logging.getLogger("finminer_collector")
 
 # 종목별로 쪼개 넣을 수 있는 백필 작업 → 대상 목록 params 이름
 BACKFILL_TARGETS = {"ls.investor_flow": "stock_codes"}
-
-
-def _redis_client(settings):
-    return redis.Redis(
-        host=settings.redis_host,
-        port=settings.redis_port,
-        password=settings.redis_password.get_secret_value() or None,
-        decode_responses=True,
-    )
 
 
 def _backfill(args, settings, queue: JobQueue) -> None:
@@ -67,6 +56,17 @@ def _backfill(args, settings, queue: JobQueue) -> None:
 
 
 def main() -> None:
+    try:
+        _main()
+    except SystemExit:
+        raise
+    except Exception:
+        # 처리되지 않은 오류로 끝날 때도 JSON 로그 한 줄로 남긴다 (#87). Docker가 다시 띄운다
+        log.exception("수집기 비정상 종료", extra={"event": "fatal"})
+        raise SystemExit(1) from None
+
+
+def _main() -> None:
     parser = argparse.ArgumentParser(prog="finminer_collector")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("worker", help="작업 큐 워커 실행")
@@ -83,7 +83,7 @@ def main() -> None:
 
     settings = get_settings()
     setup_logging(settings.secret_values(), level=settings.log_level, fmt=settings.log_format)
-    client = _redis_client(settings)
+    client = connect_redis(settings)
     queue = JobQueue(client, settings)
 
     if args.command == "enqueue":

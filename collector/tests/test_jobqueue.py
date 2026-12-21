@@ -86,3 +86,67 @@ def test_unknown_job_type_is_recorded_not_lost(redis_client, settings, pool):
     worker.run_once(block_ms=100)
     with pool.connection() as conn:
         assert conn.execute("SELECT error_code FROM collection_failure").fetchone()[0] == "UNKNOWN_JOB"
+
+
+# ── Redis 오류에 견디기 (#87) ────────────────────────────
+
+import pytest  # noqa: E402
+import redis as redis_lib  # noqa: E402
+
+from finminer_collector.jobqueue import REDIS_SOCKET_TIMEOUT_SEC, WORKER_BLOCK_MS, connect_redis  # noqa: E402
+
+
+def test_collector_redis_client_waits_longer_than_worker_block(settings):
+    client = connect_redis(settings)
+    timeout = client.connection_pool.connection_kwargs["socket_timeout"]
+    assert timeout == REDIS_SOCKET_TIMEOUT_SEC and timeout > WORKER_BLOCK_MS / 1000 + 1
+    assert client.ping()
+    client.close()
+
+
+def test_idle_wait_longer_than_default_timeout_does_not_fail(settings):
+    """실제 증상 재현: 큐가 빈 채로 기다리는 시간이 읽기 제한을 넘으면 TimeoutError.
+    connect_redis()는 읽기 제한이 길어서 같은 기다림이 정상으로 끝난다."""
+    from redis.backoff import NoBackoff
+    from redis.retry import Retry
+    # 재시도 없이 한 번만 (redis-py 기본은 타임아웃도 몇 번 다시 시도해서 테스트가 오래 걸림)
+    short = redis_lib.Redis(host=settings.redis_host, port=settings.redis_port, decode_responses=True,
+                            socket_timeout=1, retry=Retry(NoBackoff(), 0))
+    JobQueue(short, settings).ensure_group()
+    with pytest.raises(redis_lib.exceptions.TimeoutError):
+        short.xreadgroup(settings.job_group, "w-short", {settings.job_stream: ">"}, count=1, block=1500)
+    short.close()
+
+    client = connect_redis(settings)
+    assert client.xreadgroup(settings.job_group, "w-ok", {settings.job_stream: ">"}, count=1, block=1500) == []
+    client.close()
+
+
+def test_worker_rejects_client_whose_timeout_is_not_longer_than_block(redis_client, settings, pool):
+    # conftest의 redis_client는 redis-py 기본값(socket_timeout 5초) = 서버에서 죽던 조합
+    worker = Worker(JobQueue(redis_client, settings), pool, {}, consumer="w1")
+    with pytest.raises(ValueError):
+        worker.run_forever(block_ms=5000)
+
+
+def test_worker_survives_redis_errors_and_keeps_running(settings, pool):
+    client = connect_redis(settings)
+    sleeps: list[float] = []
+    worker = Worker(JobQueue(client, settings), pool, {}, consumer="w1", sleep=sleeps.append)
+    errors = [redis_lib.exceptions.TimeoutError("Timeout reading from redis:6379"),
+              redis_lib.exceptions.ConnectionError("Connection reset by peer"),
+              redis_lib.exceptions.ConnectionError("Connection refused")]
+    calls = []
+
+    def flaky_run_once(block_ms=1000, count=10):
+        calls.append(block_ms)
+        if errors:
+            raise errors.pop(0)
+        worker.stop()  # 복구 뒤 한 번 정상 처리하고 끝
+        return 0
+
+    worker.run_once = flaky_run_once
+    worker.run_forever()
+    assert len(calls) == 4
+    assert sleeps == [1, 2, 4]  # 지수 백오프
+    client.close()
