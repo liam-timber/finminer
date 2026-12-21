@@ -66,3 +66,60 @@ def record_failure(
             (run_id, target_key, tr_id, error_code, error_message, retry_count),
         )
 
+
+
+# ── 실패 재수집 (#84) ──────────────────────────────────
+
+def resolve_failures(conn: psycopg.Connection, failure_ids: list[int]) -> None:
+    if not failure_ids:
+        return
+    with conn.cursor() as cur:
+        cur.execute("UPDATE collection_failure SET resolved_at = now() WHERE id = ANY(%s) AND resolved_at IS NULL",
+                    (failure_ids,))
+
+
+def bump_failures(conn: psycopg.Connection, failure_ids: list[int], *,
+                  error_code: str | None, error_message: str | None) -> None:
+    """재수집이 또 실패: 새 행을 만들지 않고 원래 행의 횟수와 마지막 오류를 갱신한다."""
+    if not failure_ids:
+        return
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE collection_failure
+            SET retry_count = retry_count + 1, error_code = %s, error_message = %s
+            WHERE id = ANY(%s) AND resolved_at IS NULL
+            """,
+            (error_code, error_message, failure_ids),
+        )
+
+
+def unresolved_failures(
+    conn: psycopg.Connection,
+    *,
+    max_retry_count: int,
+    exclude_error_codes: list[str],
+    exclude_job_names: list[str],
+    job_names: list[str] | None = None,
+    limit: int = 10_000,
+) -> list[dict[str, Any]]:
+    """다시 수집할 미해결 실패와 원래 작업 조건 (collection_run)을 한 번에 읽는다."""
+    query = """
+        SELECT f.id, f.target_key, f.tr_id, f.retry_count, r.job_name, r.target_date, r.params
+        FROM collection_failure f
+        JOIN collection_run r ON r.id = f.run_id
+        WHERE f.resolved_at IS NULL
+          AND f.retry_count < %(max_retry)s
+          AND coalesce(f.error_code, '') <> ALL(%(exclude_codes)s)
+          AND r.job_name <> ALL(%(exclude_jobs)s)
+    """
+    args: dict[str, Any] = {"max_retry": max_retry_count, "exclude_codes": exclude_error_codes,
+                            "exclude_jobs": exclude_job_names, "limit": limit}
+    if job_names:
+        query += " AND r.job_name = ANY(%(job_names)s)"
+        args["job_names"] = job_names
+    query += " ORDER BY f.id LIMIT %(limit)s"
+    with conn.cursor() as cur:
+        cur.execute(query, args)
+        columns = [c.name for c in cur.description]
+        return [dict(zip(columns, row)) for row in cur.fetchall()]

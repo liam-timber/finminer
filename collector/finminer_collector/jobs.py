@@ -21,3 +21,4 @@ def register(job_type: str):
 # 수집 작업 모듈. import하면 @register로 HANDLERS에 들어간다 (모듈이 위의 register를 쓰므로 맨 아래에 둔다)
 from . import investor_flow as _investor_flow  # noqa: E402,F401  투자자별 순매수 (#27)
 from . import stock_master as _stock_master  # noqa: E402,F401  종목 마스터 (#13)
+from . import retry_failures as _retry_failures  # noqa: E402,F401  실패 재수집 (#84)

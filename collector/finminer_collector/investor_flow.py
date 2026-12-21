@@ -193,6 +193,7 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
             try:
                 days = fetch_range(client, code, start, end)
                 save(ctx.conn, code, days)
+                ctx.resolve(code)
                 success += 1
             except Exception as e:  # noqa: BLE001 - 종목 하나 실패는 기록하고 다음 종목으로
                 log.warning("t1717 실패 %s: %s", code, e)
