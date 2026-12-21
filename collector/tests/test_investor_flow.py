@@ -11,7 +11,7 @@ import pytest
 from pydantic import SecretStr
 
 from finminer_collector import investor_flow
-from finminer_collector.investor_flow import INVESTOR_CODES, fetch_range, parse_out_block, save
+from finminer_collector.investor_flow import INVESTOR_CODES, VALUE_COLUMNS, fetch_range, parse_out_block, save
 from finminer_collector.jobqueue import Job, JobContext
 from finminer_collector.jobs import HANDLERS
 from finminer_collector.ratelimit import RateLimit
@@ -124,18 +124,18 @@ def test_fetch_range_splits_window_when_response_is_capped(redis_client, ls_sett
 
 # ── 저장 ─────────────────────────────────────────────
 
-def test_save_is_idempotent_and_writes_15_rows_per_day(pool, clean_tables):
+def test_save_is_idempotent_and_writes_one_row_per_day(pool, clean_tables):
     days = parse_out_block([out_row(date(2026, 12, 18)), out_row(date(2026, 12, 21))])
     with pool.connection() as conn:
         stock_id = insert_stock(conn, "005930")
         save(conn, "005930", days)
         save(conn, "005930", days)  # 재수집해도 중복 없음
         count = conn.execute("SELECT count(*) FROM daily_investor_flow WHERE stock_id = %s", (stock_id,)).fetchone()[0]
-        foreign = conn.execute(
-            """SELECT net_volume, avg_price, source FROM daily_investor_flow
-               WHERE trade_date = '2026-12-21' AND investor_type = 'FOREIGN_TOTAL'""").fetchone()
-    assert count == 30
-    assert foreign == (-1806888, 183000, "LS")
+        stored = conn.execute(
+            """SELECT foreign_total_net, foreign_total_price, state_net, state_price, institution_total_net, source
+               FROM daily_investor_flow WHERE trade_date = '2026-12-21'""").fetchone()
+    assert count == 2
+    assert stored == (-1806888, 183000, 0, None, 3037842, "LS")
 
 
 def test_save_assigns_rows_to_the_stock_listed_on_that_date(pool, clean_tables):
@@ -145,15 +145,17 @@ def test_save_assigns_rows_to_the_stock_listed_on_that_date(pool, clean_tables):
         old_id = insert_stock(conn, "123456", listed=date(2010, 1, 4), delisted=date(2015, 6, 30), name="옛종목")
         new_id = insert_stock(conn, "123456", listed=date(2020, 3, 2), name="새종목")
         save(conn, "123456", days)
-        rows = conn.execute("SELECT DISTINCT stock_id, trade_date FROM daily_investor_flow ORDER BY trade_date").fetchall()
+        rows = conn.execute("SELECT stock_id, trade_date FROM daily_investor_flow ORDER BY trade_date").fetchall()
     assert rows == [(old_id, date(2012, 5, 2)), (new_id, date(2021, 5, 3))]
 
 
-def test_check_constraint_rejects_unknown_investor_type(pool, clean_tables):
-    import psycopg
-    with pool.connection() as conn, pytest.raises(psycopg.errors.CheckViolation):
-        conn.execute("""INSERT INTO daily_investor_flow (stock_id, trade_date, investor_type, net_volume, source)
-                        VALUES (1, '2026-12-21', 'FOREIGN', 0, 'LS')""")
+def test_table_columns_match_investor_codes(pool):
+    """V2 컬럼과 수집기의 투자자 매핑이 어긋나지 않는다 (컬럼을 빠뜨리거나 이름이 틀리면 실패)."""
+    with pool.connection() as conn:
+        columns = {c for (c,) in conn.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'daily_investor_flow'").fetchall()}
+    assert columns == {"stock_id", "trade_date", "source", "collected_at", *VALUE_COLUMNS}
+    assert len(VALUE_COLUMNS) == 30
 
 
 # ── 작업 핸들러 ────────────────────────────────────────
@@ -174,7 +176,7 @@ def test_handler_collects_codes_and_records_failures(pool, clean_tables, redis_c
         stored = conn.execute("SELECT count(*) FROM daily_investor_flow").fetchone()[0]
         failures = conn.execute("SELECT target_key, tr_id, error_code FROM collection_failure").fetchall()
     assert (result.total_count, result.success_count) == (2, 1)
-    assert stored == 15
+    assert stored == 1
     assert failures == [("000660", "t1717", "LsApiError")]
     assert {b["shcode"] for b in fake.in_blocks} == {"005930", "000660"}
     assert fake.in_blocks[0]["fromdt"] == fake.in_blocks[0]["todt"] == "20261221"
@@ -189,5 +191,5 @@ def test_handler_backfill_skips_days_before_data_exists(pool, clean_tables, redi
         ctx = JobContext(conn, start_run(conn, job.type, None, job.params), job, redis_client, ls_settings)
         investor_flow.handle(ctx, job.params)
         dates = [d for (d,) in conn.execute(
-            "SELECT DISTINCT trade_date FROM daily_investor_flow ORDER BY trade_date").fetchall()]
+            "SELECT trade_date FROM daily_investor_flow ORDER BY trade_date").fetchall()]
     assert dates[0] == date(2004, 1, 2) and len(dates) == 6
