@@ -1,0 +1,264 @@
+"""Redis Streams 작업 큐.
+
+- 작업은 JSON 하나 ({"id", "type", "params", "target_date", "attempt"}). Kotlin API도 같은 형식으로 XADD할 수 있다.
+- 워커는 컨슈머 그룹으로 나눠 가져가고, 처리가 끝나야 XACK한다.
+  꺼낸 뒤 워커가 죽으면 ACK가 없어 미처리 목록(PEL)에 남고, job_claim_idle_ms가 지나면 다른 워커가 회수한다.
+- 작업이 실패하면 지수 백오프로 지연 큐(ZSET)에 넣고, 때가 되면 스트림으로 다시 옮긴다.
+  job_max_attempts를 넘기면 collection_run FAILED + collection_failure를 남기고 끝낸다.
+- 데이터 저장과 실행 기록(SUCCESS)은 같은 트랜잭션이다. 실패하면 그 작업의 데이터는 롤백된다.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import socket
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import date
+from typing import Any
+
+import redis
+from psycopg_pool import ConnectionPool
+
+from . import runs
+from .config import Settings
+
+log = logging.getLogger(__name__)
+
+FIELD = "job"
+ERROR_MESSAGE_LIMIT = 2000
+
+# 만기가 된 지연 작업을 스트림으로 옮긴다. 꺼내기와 넣기를 한 번에 해서 중간에 작업이 사라지지 않게 한다.
+# KEYS[1]=지연 ZSET, KEYS[2]=스트림 / ARGV: now_ms, maxlen, field, limit
+_PROMOTE_DUE_LUA = """
+local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, tonumber(ARGV[4]))
+for _, member in ipairs(due) do
+  redis.call('XADD', KEYS[2], 'MAXLEN', '~', ARGV[2], '*', ARGV[3], member)
+  redis.call('ZREM', KEYS[1], member)
+end
+return #due
+"""
+
+
+@dataclass
+class Job:
+    type: str
+    params: dict[str, Any] = field(default_factory=dict)
+    target_date: str | None = None  # ISO 날짜. collection_run.target_date
+    attempt: int = 1
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
+
+    @classmethod
+    def from_json(cls, raw: str | bytes) -> Job:
+        data = json.loads(raw)
+        return cls(
+            type=data["type"],
+            params=data.get("params") or {},
+            target_date=data.get("target_date"),
+            attempt=int(data.get("attempt", 1)),
+            id=data.get("id") or uuid.uuid4().hex,
+        )
+
+    @property
+    def target_date_value(self) -> date | None:
+        return date.fromisoformat(self.target_date) if self.target_date else None
+
+
+@dataclass
+class JobResult:
+    total_count: int | None = None
+    success_count: int | None = None
+
+
+class JobContext:
+    """핸들러에 넘기는 실행 환경. conn은 작업 하나의 트랜잭션이다."""
+
+    def __init__(self, conn, run_id: int, job: Job, redis_client: redis.Redis, settings: Settings) -> None:
+        self.conn = conn
+        self.run_id = run_id
+        self.job = job
+        self.redis = redis_client
+        self.settings = settings
+
+    def record_failure(self, target_key: str, *, tr_id: str | None = None,
+                       error_code: str | None = None, error_message: str | None = None) -> None:
+        """종목 하나처럼 작업 일부가 실패했을 때. 작업 전체는 계속 진행한다."""
+        runs.record_failure(self.conn, self.run_id, target_key, tr_id=tr_id,
+                            error_code=error_code, error_message=_truncate(error_message))
+
+
+Handler = Callable[[JobContext, dict[str, Any]], JobResult]
+
+
+def _truncate(message: str | None) -> str | None:
+    if message is None:
+        return None
+    return message if len(message) <= ERROR_MESSAGE_LIMIT else message[:ERROR_MESSAGE_LIMIT] + "…"
+
+
+class JobQueue:
+    def __init__(self, client: redis.Redis, settings: Settings) -> None:
+        self.client = client
+        self.settings = settings
+        self.stream = settings.job_stream
+        self.delayed = f"{settings.job_stream}:delayed"
+        self._promote = client.register_script(_PROMOTE_DUE_LUA)
+
+    def enqueue(self, job: Job) -> str:
+        return self.client.xadd(
+            self.stream, {FIELD: job.to_json()}, maxlen=self.settings.job_stream_maxlen, approximate=True
+        )
+
+    def schedule(self, job: Job, delay_sec: float) -> None:
+        due_ms = int((time.time() + delay_sec) * 1000)
+        self.client.zadd(self.delayed, {job.to_json(): due_ms})
+
+    def promote_due(self, limit: int = 100) -> int:
+        return int(self._promote(
+            keys=[self.delayed, self.stream],
+            args=[int(time.time() * 1000), self.settings.job_stream_maxlen, FIELD, limit],
+        ))
+
+    def ensure_group(self) -> None:
+        try:
+            self.client.xgroup_create(self.stream, self.settings.job_group, id="0", mkstream=True)
+        except redis.ResponseError as e:
+            if "BUSYGROUP" not in str(e):
+                raise
+
+
+def default_consumer_name() -> str:
+    return f"{socket.gethostname()}-{os.getpid()}"
+
+
+class Worker:
+    def __init__(
+        self,
+        queue: JobQueue,
+        pool: ConnectionPool,
+        handlers: dict[str, Handler],
+        *,
+        consumer: str | None = None,
+        retry_base_sec: float = 30.0,
+    ) -> None:
+        self.queue = queue
+        self.pool = pool
+        self.handlers = handlers
+        self.consumer = consumer or default_consumer_name()
+        self.retry_base_sec = retry_base_sec
+        self.settings = queue.settings
+        self._stopping = False
+
+    # ── 루프 ─────────────────────────────────────────────
+
+    def run_forever(self, block_ms: int = 5000) -> None:
+        self.queue.ensure_group()
+        log.info("worker %s 시작 (stream=%s, group=%s)", self.consumer, self.queue.stream, self.settings.job_group)
+        while not self._stopping:
+            self.run_once(block_ms=block_ms)
+
+    def stop(self) -> None:
+        self._stopping = True
+
+    def run_once(self, block_ms: int = 1000, count: int = 10) -> int:
+        """지연 작업 옮기기 → 멈춘 작업 회수 → 새 작업 처리. 처리한 작업 수를 돌려준다."""
+        self.queue.promote_due()
+        processed = self._reclaim_stalled(count)
+        response = self.queue.client.xreadgroup(
+            self.settings.job_group, self.consumer, {self.queue.stream: ">"}, count=count, block=block_ms
+        )
+        for _stream, messages in response or []:
+            for message_id, fields in messages:
+                self._handle(message_id, fields)
+                processed += 1
+        return processed
+
+    def _reclaim_stalled(self, count: int) -> int:
+        """ACK 없이 오래 멈춘 작업(워커가 죽은 경우)을 가져와 처리한다."""
+        _next, claimed, _deleted = self.queue.client.xautoclaim(
+            self.queue.stream, self.settings.job_group, self.consumer,
+            min_idle_time=self.settings.job_claim_idle_ms, start_id="0-0", count=count,
+        )
+        for message_id, fields in claimed:
+            log.warning("멈춘 작업 회수: %s", message_id)
+            self._handle(message_id, fields)
+        return len(claimed)
+
+    # ── 작업 하나 처리 ───────────────────────────────────
+
+    def _handle(self, message_id, fields) -> None:
+        raw = fields.get(FIELD) if isinstance(fields, dict) else None
+        if raw is None:
+            raw = fields.get(FIELD.encode()) if isinstance(fields, dict) else None
+        try:
+            job = Job.from_json(raw)
+        except Exception:
+            log.error("작업 메시지를 해석할 수 없어 버림: %s", message_id)
+            self._ack(message_id)
+            return
+
+        handler = self.handlers.get(job.type)
+        if handler is None:
+            self._fail_permanently(job, f"등록되지 않은 작업 종류: {job.type}")
+            self._ack(message_id)
+            return
+
+        run_id: int | None = None
+        try:
+            with self.pool.connection() as conn:
+                run_id = runs.start_run(conn, job.type, job.target_date_value, job.params | {"_attempt": job.attempt})
+                conn.commit()  # RUNNING 상태를 바로 보이게
+
+                ctx = JobContext(conn, run_id, job, self.queue.client, self.settings)
+                result = handler(ctx, job.params) or JobResult()
+                runs.finish_run(conn, run_id, status="SUCCESS",
+                                total_count=result.total_count, success_count=result.success_count)
+                conn.commit()  # 데이터와 SUCCESS 기록을 함께 확정
+            log.info("작업 완료 %s %s (run=%s)", job.type, job.id, run_id)
+        except Exception as e:  # noqa: BLE001 - 핸들러 오류는 전부 재시도 대상
+            self._on_error(job, run_id, e)
+        finally:
+            self._ack(message_id)
+
+    def _on_error(self, job: Job, run_id: int | None, error: Exception) -> None:
+        message = _truncate(f"{type(error).__name__}: {error}")
+        log.warning("작업 실패 %s %s (attempt %d/%d): %s",
+                    job.type, job.id, job.attempt, self.settings.job_max_attempts, message)
+        last = job.attempt >= self.settings.job_max_attempts
+        with self.pool.connection() as conn:
+            if run_id is not None:
+                runs.finish_run(conn, run_id, status="FAILED", error_message=message)
+                if last:
+                    runs.record_failure(conn, run_id, _target_key(job), error_code=type(error).__name__,
+                                        error_message=message, retry_count=job.attempt)
+            conn.commit()
+        if last:
+            log.error("재시도 한도 초과, 포기: %s %s", job.type, job.id)
+            return
+        delay = self.retry_base_sec * (2 ** (job.attempt - 1))
+        retry = Job(type=job.type, params=job.params, target_date=job.target_date,
+                    attempt=job.attempt + 1, id=job.id)
+        self.queue.schedule(retry, delay)
+
+    def _fail_permanently(self, job: Job, message: str) -> None:
+        log.error("%s (%s)", message, job.id)
+        with self.pool.connection() as conn:
+            run_id = runs.start_run(conn, job.type, job.target_date_value, job.params)
+            runs.finish_run(conn, run_id, status="FAILED", error_message=message)
+            runs.record_failure(conn, run_id, _target_key(job), error_code="UNKNOWN_JOB", error_message=message)
+            conn.commit()
+
+    def _ack(self, message_id) -> None:
+        self.queue.client.xack(self.queue.stream, self.settings.job_group, message_id)
+
+
+def _target_key(job: Job) -> str:
+    key = job.params.get("target_key") or job.target_date or job.type
+    return str(key)[:100]
