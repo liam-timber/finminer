@@ -34,6 +34,10 @@ log = logging.getLogger(__name__)
 
 FIELD = "job"
 ERROR_MESSAGE_LIMIT = 2000
+# 큐가 비었을 때 새 작업을 기다리는 시간. Redis 클라이언트 읽기 제한(socket_timeout)보다 확실히 짧아야 한다 (#87)
+WORKER_BLOCK_MS = 5000
+REDIS_SOCKET_TIMEOUT_SEC = 30
+REDIS_ERROR_MAX_BACKOFF_SEC = 30
 RETRY_FAILURES_PARAM = "_retry_failures"
 WHOLE_JOB = "*"
 
@@ -156,6 +160,21 @@ class JobQueue:
                 raise
 
 
+def connect_redis(settings: Settings) -> redis.Redis:
+    """수집기가 쓰는 Redis 클라이언트. 읽기 제한을 워커의 기다림(block)보다 길게 명시한다.
+    redis-py 8 기본값(socket_timeout=5초)은 block 5초와 같아서, 큐가 비면 응답이 조금만 늦어도 타임아웃이 난다 (#87)."""
+    return redis.Redis(
+        host=settings.redis_host,
+        port=settings.redis_port,
+        password=settings.redis_password.get_secret_value() or None,
+        decode_responses=True,
+        socket_timeout=REDIS_SOCKET_TIMEOUT_SEC,
+        socket_connect_timeout=5,
+        socket_keepalive=True,
+        health_check_interval=30,
+    )
+
+
 def default_consumer_name() -> str:
     return f"{socket.gethostname()}-{os.getpid()}"
 
@@ -169,6 +188,7 @@ class Worker:
         *,
         consumer: str | None = None,
         retry_base_sec: float = 30.0,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.queue = queue
         self.pool = pool
@@ -177,14 +197,39 @@ class Worker:
         self.retry_base_sec = retry_base_sec
         self.settings = queue.settings
         self._stopping = False
+        self._sleep = sleep
 
     # ── 루프 ─────────────────────────────────────────────
 
-    def run_forever(self, block_ms: int = 5000) -> None:
-        self.queue.ensure_group()
+    def run_forever(self, block_ms: int = WORKER_BLOCK_MS) -> None:
+        """작업을 계속 처리한다. Redis 연결 끊김·타임아웃으로는 죽지 않고 잠깐 쉬었다 다시 한다 (#87).
+        처리 중이던 작업은 ACK가 안 돼 미처리 목록에 남고, 다시 연결되면 회수해 처리한다."""
+        self._check_block_vs_timeout(block_ms)
+        group_ready = False
+        redis_errors = 0
         log.info("worker %s 시작 (stream=%s, group=%s)", self.consumer, self.queue.stream, self.settings.job_group)
         while not self._stopping:
-            self.run_once(block_ms=block_ms)
+            try:
+                if not group_ready:
+                    self.queue.ensure_group()
+                    group_ready = True
+                self.run_once(block_ms=block_ms)
+                if redis_errors:
+                    log.info("Redis 연결 복구 (%d번 실패 뒤)", redis_errors, extra={"event": "redis_recovered", "count": redis_errors})
+                redis_errors = 0
+            except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError) as e:
+                redis_errors += 1
+                delay = min(REDIS_ERROR_MAX_BACKOFF_SEC, 2 ** min(redis_errors - 1, 5))
+                log.warning("Redis 오류, %d초 뒤 다시 시도 (%d번째): %s: %s", delay, redis_errors, type(e).__name__, e,
+                            extra={"event": "redis_error", "error_code": type(e).__name__, "delay_sec": delay,
+                                   "count": redis_errors})
+                self._sleep(delay)
+
+    def _check_block_vs_timeout(self, block_ms: int) -> None:
+        timeout = self.queue.client.connection_pool.connection_kwargs.get("socket_timeout")
+        if timeout is not None and timeout <= block_ms / 1000 + 1:
+            raise ValueError(f"Redis socket_timeout({timeout}s)이 워커 block({block_ms}ms)보다 충분히 길어야 합니다. "
+                             "connect_redis()로 클라이언트를 만드세요")
 
     def stop(self) -> None:
         self._stopping = True
