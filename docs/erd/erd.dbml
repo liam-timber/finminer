@@ -109,10 +109,21 @@ Enum dividend_type {
 }
 
 Enum investor_type {
-  INDIVIDUAL         [note: '개인']
-  FOREIGN            [note: '외국인 (기타외국인 포함)']
-  INSTITUTION        [note: '기관 합계']
-  OTHER_CORPORATION  [note: '기타법인']
+  PRIVATE_EQUITY        [note: '사모펀드 (LS tjj0000)']
+  FINANCIAL_INVESTMENT  [note: '금융투자(증권) (tjj0001)']
+  INSURANCE             [note: '보험 (tjj0002)']
+  INVESTMENT_TRUST      [note: '투신 (tjj0003)']
+  BANK                  [note: '은행 (tjj0004)']
+  OTHER_FINANCIAL       [note: '종금·기타금융 (tjj0005)']
+  PENSION_FUND          [note: '연기금 등 (tjj0006)']
+  OTHER_CORPORATION     [note: '기타법인 (tjj0007)']
+  INDIVIDUAL            [note: '개인 (tjj0008)']
+  REGISTERED_FOREIGN    [note: '등록외국인 (tjj0009)']
+  UNREGISTERED_FOREIGN  [note: '미등록외국인·기타외국인 (tjj0010)']
+  STATE                 [note: '국가·지자체 (tjj0011)']
+  INSTITUTION_TOTAL     [note: '기관계 = tjj0000~0006 합 (tjj0018)']
+  FOREIGN_TOTAL         [note: '외국인계 = 등록 + 미등록 (tjj0016)']
+  OTHER_TOTAL           [note: '기타계 = 기타법인 + 국가 (tjj0017)']
 }
 
 Enum vi_type {
@@ -328,14 +339,14 @@ Table daily_program_trading {
   Note: '종목별 프로그램매매 일별 합계. 장중 값은 실시간으로 Redis에만 두고, 확정치는 장 마감 후 저장'
 }
 
-Table daily_investor_trading {
+Table daily_investor_flow {
   stock_id       int           [not null, ref: > stock.id]
   trade_date     date          [not null]
   investor_type  investor_type [not null]
-  buy_volume     bigint        [not null]
-  sell_volume    bigint        [not null]
-  buy_value      bigint        [not null, note: '원']
-  sell_value     bigint        [not null, note: '원']
+  net_volume     bigint        [not null, note: '순매수 수량(주). 매도 우위면 음수']
+  avg_price      int           [note: '단가(원). LS tjjXXXX_dan 원본. 0이면 NULL (거래 없음)']
+  source         data_source   [not null]
+  collected_at   timestamptz   [not null, default: `now()`]
 
   indexes {
     (stock_id, trade_date, investor_type) [pk]
@@ -343,8 +354,12 @@ Table daily_investor_trading {
   }
 
   Note: '''
-  투자자별 매매동향 (서비스: 외국인·기관 순매수 / 퀀트: 수급 팩터).
-  처음에는 4개 그룹으로 시작. 세부 기관(연기금, 투신 등)은 필요할 때 investor_type만 늘린다.
+  투자자별 일별 순매수 (서비스: 외국인·기관 순매수 / 퀀트: 수급 팩터). 세로형: 하루 한 종목에 투자자 15행.
+  LS t1717 (gubun=0 일별 순매수, exchgubun=K KRX 기준). 응답은 순매수만 있고 매수·매도 따로는 없다.
+  합계 항목(기관계·외국인계·기타계)도 원본 그대로 저장한다. 개별 합과 같아야 하고, 네 그룹(기관계+외국인계+기타계+개인) 합은 0.
+  순매수 금액은 net_volume × avg_price로 근사 계산 (원천에 없음).
+  값이 전부 0인 날(2003년 이전 등 제공 안 된 날)은 저장하지 않는다. 0으로 넣으면 "순매수 0"으로 잘못 읽힌다.
+  물리 FK 없음 (대용량 시계열).
   '''
 }
 
@@ -730,7 +745,7 @@ TableGroup market_data {
   daily_price
   minute_price
   intraday_bar
-  daily_investor_trading
+  daily_investor_flow
   daily_program_trading
   daily_valuation
   daily_price_adjusted

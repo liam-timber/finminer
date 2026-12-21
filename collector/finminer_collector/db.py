@@ -6,6 +6,7 @@
 """
 
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -107,6 +108,26 @@ def stock_id_map(conn: psycopg.Connection, as_of: date | None = None) -> dict[st
                 raise RuntimeError(f"같은 날 같은 종목코드가 두 종목에 매핑됨: {code} (as_of={as_of})")
             result[code] = stock_id
         return result
+
+
+@dataclass(frozen=True)
+class StockPeriod:
+    id: int
+    listed_date: date | None
+    delisted_date: date | None
+
+    def active_on(self, d: date) -> bool:
+        """그날 상장되어 있었는지. 상장일이 비어 있으면(NULL) 폐지일 조건만 본다 (stock_id_map과 같은 기준)."""
+        return (self.listed_date is None or self.listed_date <= d) and (
+            self.delisted_date is None or self.delisted_date > d)
+
+
+def stock_periods(conn: psycopg.Connection, stock_code: str) -> list[StockPeriod]:
+    """한 종목코드를 쓴 종목들의 상장 기간. 백필에서 날짜마다 올바른 stock_id를 고를 때 쓴다."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, listed_date, delisted_date FROM stock WHERE stock_code = %s ORDER BY id",
+                    (stock_code,))
+        return [StockPeriod(*row) for row in cur.fetchall()]
 
 
 def chunked(items: Iterable[Any], size: int) -> Iterable[list[Any]]:

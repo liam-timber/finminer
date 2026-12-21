@@ -29,6 +29,8 @@ PostgreSQL·Redis는 루트에서 `docker compose up -d`로 띄운다.
 | `runs.py` | `collection_run`, `collection_failure` 기록 |
 | `sources/base.py` | 출처 어댑터 기반. 허용된 조회 경로만 호출 |
 | `jobs.py` | 작업 종류 → 핸들러 등록 |
+| `sources/ls.py` | LS증권 어댑터 (토큰 공유, TR별 호출 제한, 연속 조회) |
+| `investor_flow.py` | 투자자별 일별 순매수 (t1717 → `daily_investor_flow`) |
 | `log.py` | 로그에서 키·토큰·비밀번호 마스킹 |
 
 ## 작업 큐 (Redis Streams)
@@ -46,6 +48,19 @@ XADD job:collect  {"job": "{\"type\": \"...\", \"params\": {...}, \"target_date\
 
 - 메시지는 JSON이라 Kotlin API도 같은 형식으로 넣을 수 있다.
 - 실패한 작업의 데이터는 롤백된다. 일부 대상(종목 하나 등)만 실패하면 핸들러가 `ctx.record_failure()`로 남기고 계속 진행한다.
+
+## 수집 작업
+
+| 작업 종류 | 하는 일 | params |
+|---|---|---|
+| `ls.investor_flow` | LS t1717 투자자별 일별 순매수 (KRX, 투자자 15종) | `stock_codes`(없으면 그날 상장 중 전 종목), `from`, `to` (없으면 target_date 하루) |
+
+```bash
+# 매일 (장 마감 후): 상장 중 전 종목, 그날 하루
+uv run python -m finminer_collector enqueue ls.investor_flow --target-date 2026-12-21
+# 백필: 종목별로. t1717은 2004-01-02부터 값이 있고 한 번에 약 250거래일씩 받는다 (초당 1회)
+uv run python -m finminer_collector enqueue ls.investor_flow --params '{"stock_codes": ["005930"], "from": "2004-01-02", "to": "2026-12-21"}'
+```
 
 ## 새 수집 작업 추가하기
 

@@ -28,7 +28,7 @@ class FinminerApplicationTests {
 	}
 
 	@Test
-	fun `Flyway V1이 적용되어 기준 테이블이 모두 있다`() {
+	fun `Flyway 마이그레이션이 적용되어 테이블이 모두 있다`() {
 		val tables = jdbcTemplate.queryForList(
 			"""
 			select table_name from information_schema.tables
@@ -36,7 +36,8 @@ class FinminerApplicationTests {
 			""".trimIndent(),
 			String::class.java,
 		)
-		assertEquals(15, tables.size, "V1 테이블 수: $tables")
+		// V1 15개 + V2 daily_investor_flow
+		assertEquals(16, tables.size, "테이블 수: $tables")
 	}
 
 	@Test
