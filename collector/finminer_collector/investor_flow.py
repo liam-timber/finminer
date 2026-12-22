@@ -6,7 +6,8 @@
 - 한 날짜의 tjj 값이 전부 0이면 저장하지 않는다. 2003년 이전처럼 제공되지 않는 날인데
   0으로 넣으면 "순매수 0"으로 잘못 읽힌다.
 - 저장은 가로형(종목·날짜 하나에 1행, 투자자 15종이 컬럼).
-- 합계 항목(기관계·외국인계·기타계)도 원본 그대로 저장하고, 개별 합과 다르면 경고만 남긴다 (원천은 고치지 않음).
+- 합계 항목(기관계·외국인계·기타계)도 원본 그대로 저장한다 (원천은 고치지 않음). 개별 합과 다르면 종목마다 한 줄로
+  요약해 남긴다: 기관계에 국가·지자체가 포함된 알려진 경우(2018-11 이전)는 INFO, 그 밖은 WARNING (#89).
 
 작업: ls.investor_flow
   params: {"stock_codes": ["005930", ...] (없으면 그날 상장 중인 전 종목), "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}
@@ -63,6 +64,19 @@ SUM_RULES: dict[str, tuple[str, ...]] = {
 }
 # 모든 매수 = 모든 매도이므로 네 그룹 순매수 합은 0
 ZERO_SUM_GROUPS = ("0018", "0016", "0017", "0008")
+# 개별 투자자 12개 (합계 항목 제외). 이 합도 0이어야 한다
+INDIVIDUAL_CODES = ("0000", "0001", "0002", "0003", "0004", "0005", "0006",
+                    "0007", "0008", "0009", "0010", "0011")
+
+# 불일치 종류 (#89)
+# - institution_includes_state: LS 기관계(tjj0018) = 기관 개별 합(0000~0006) + 국가·지자체(0011).
+#   2018-11 이전 데이터에서 국가가 기관계에도 들어가 있다 (기타계에도 있어 네 그룹 합 ≠ 0).
+#   실측: 000050 2004~2026 불일치 635일 중 632일, 005930·000660·035720 2012~2018 전부 이 경우.
+#   원본은 그대로 저장하고, 분석에서 기관 순매수는 개별 합(0000~0006)으로 계산한다
+# - other: 그 밖의 불일치. 예상하지 못한 것이라 경고
+MISMATCH_INSTITUTION_INCLUDES_STATE = "institution_includes_state"
+MISMATCH_OTHER = "other"
+MISMATCH_EXAMPLES = 3
 
 
 @dataclass(frozen=True)
@@ -82,6 +96,44 @@ class FlowDay:
         if group_sum != 0:
             problems.append(f"기관계+외국인계+기타계+개인 = {group_sum} (0이어야 함)")
         return problems
+
+    def mismatch(self) -> tuple[str, int] | None:
+        """합계가 어긋나면 (종류, 차이), 맞으면 None."""
+        net = self.net_volume
+        institution_diff = net["0018"] - sum(net[p] for p in SUM_RULES["0018"])
+        foreign_ok = net["0016"] == sum(net[p] for p in SUM_RULES["0016"])
+        other_ok = net["0017"] == sum(net[p] for p in SUM_RULES["0017"])
+        individual_sum = sum(net[c] for c in INDIVIDUAL_CODES)
+        if institution_diff == 0 and foreign_ok and other_ok and individual_sum == 0:
+            return None
+        if (institution_diff != 0 and institution_diff == net["0011"]
+                and foreign_ok and other_ok and individual_sum == 0):
+            return MISMATCH_INSTITUTION_INCLUDES_STATE, institution_diff
+        return MISMATCH_OTHER, individual_sum if individual_sum != 0 else institution_diff
+
+
+def log_sum_mismatches(stock_code: str, days: Sequence[FlowDay]) -> dict[str, int]:
+    """합계 불일치를 종류마다 한 줄로 요약해 남긴다 (날마다 남기면 백필에서 로그가 넘침, #89).
+    돌려주는 값: 종류 → 불일치 일수."""
+    found: dict[str, list[tuple[FlowDay, int]]] = {}
+    for day in days:
+        result = day.mismatch()
+        if result is not None:
+            found.setdefault(result[0], []).append((day, result[1]))
+    for kind, items in found.items():
+        dates = [d.trade_date for d, _ in items]
+        max_diff = max((diff for _, diff in items), key=abs)
+        extra = {"event": "sum_mismatch", "kind": kind, "tr_cd": TR_CD, "stock_code": stock_code,
+                 "count": len(items), "first_date": min(dates).isoformat(), "last_date": max(dates).isoformat(),
+                 "max_diff": max_diff}
+        if kind == MISMATCH_INSTITUTION_INCLUDES_STATE:
+            log.info("t1717 %s: 기관계에 국가·지자체가 포함된 날 %d일 (%s~%s). 알려진 집계 차이라 원본 그대로 저장",
+                     stock_code, len(items), min(dates), max(dates), extra=extra)
+        else:
+            examples = "; ".join(f"{d.trade_date}: " + ", ".join(d.check_sums()) for d, _ in items[:MISMATCH_EXAMPLES])
+            log.warning("t1717 %s: 예상 밖의 합계 불일치 %d일 (%s~%s). 예: %s", stock_code, len(items),
+                        min(dates), max(dates), examples, extra=extra)
+    return {kind: len(items) for kind, items in found.items()}
 
 
 def parse_out_block(out_block: Sequence[dict[str, Any]]) -> list[FlowDay]:
@@ -145,10 +197,8 @@ def save(conn: psycopg.Connection, stock_code: str, days: Sequence[FlowDay]) -> 
     periods = stock_periods(conn, stock_code)
     by_stock: dict[int, list[FlowDay]] = {}
     skipped = 0
+    log_sum_mismatches(stock_code, days)
     for day in days:
-        problems = day.check_sums()
-        if problems:
-            log.warning("t1717 합계 불일치 %s %s: %s", stock_code, day.trade_date, "; ".join(problems))
         stock_id = next((p.id for p in periods if p.active_on(day.trade_date)), None)
         if stock_id is None:
             skipped += 1

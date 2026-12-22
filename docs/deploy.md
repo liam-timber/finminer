@@ -83,7 +83,7 @@ cron은 작업을 넣기만 한다. 서버가 꺼져 있던 시각의 작업은 
 |---|---|
 | `ts`, `level`, `logger`, `msg` | 시각(KST), 수준, 모듈, 메시지 |
 | `job_type`, `job_id`, `run_id`, `attempt` | 작업 처리 중인 로그에 자동으로 붙음 |
-| `event` | `job_start`, `job_done`(`status`, `duration_ms`, `total_count`, `success_count`), `job_gave_up`, `ls_retry`(`tr_cd`, `retry_attempt`, `delay_sec`), `ls_retry_exhausted`, `target_failed`(`stock_code`, `error_code`), `redis_error`(`delay_sec`, `count`)·`redis_recovered`, `fatal`(비정상 종료), `enqueued`, `backfill_enqueued` |
+| `event` | `job_start`, `job_done`(`status`, `duration_ms`, `total_count`, `success_count`), `job_gave_up`, `ls_retry`(`tr_cd`, `retry_attempt`, `delay_sec`), `ls_retry_exhausted`, `target_failed`(`stock_code`, `error_code`), `sum_mismatch`(`kind`, `stock_code`, `count`, `first_date`, `last_date`, `max_diff`. 종목마다 한 줄), `redis_error`(`delay_sec`, `count`)·`redis_recovered`, `fatal`(비정상 종료), `enqueued`, `backfill_enqueued` |
 
 자주 쓰는 확인:
 

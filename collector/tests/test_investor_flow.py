@@ -193,3 +193,55 @@ def test_handler_backfill_skips_days_before_data_exists(pool, clean_tables, redi
         dates = [d for (d,) in conn.execute(
             "SELECT trade_date FROM daily_investor_flow ORDER BY trade_date").fetchall()]
     assert dates[0] == date(2004, 1, 2) and len(dates) == 6
+
+
+# ── 합계 불일치 요약 (#89) ───────────────────────────────
+
+import logging  # noqa: E402
+
+from finminer_collector.investor_flow import (  # noqa: E402
+    MISMATCH_INSTITUTION_INCLUDES_STATE, MISMATCH_OTHER, log_sum_mismatches,
+)
+
+
+def with_state_in_institution(state: int) -> dict[str, int]:
+    """2018-11 이전 LS 형태: 국가 순매수가 기관계와 기타계 둘 다에 들어감. 개별 합은 0 유지(개인으로 상쇄)."""
+    return dict(SAMPLE_VOL, **{"0011": state, "0008": SAMPLE_VOL["0008"] - state,
+                               "0017": SAMPLE_VOL["0017"] + state, "0018": SAMPLE_VOL["0018"] + state})
+
+
+def test_mismatch_kinds():
+    ok = parse_out_block([out_row(date(2026, 12, 21))])[0]
+    # 실측 패턴 (000050 2013-08-07: 기관계 - 개별 합 = -335 = 국가 순매수)
+    with_state = parse_out_block([out_row(date(2013, 8, 7), vol=with_state_in_institution(-335))])[0]
+    # 기관계만 다른데 차이가 국가와 다름 → 예상 밖
+    inst_unknown = parse_out_block([out_row(date(2013, 8, 7), vol=dict(SAMPLE_VOL, **{"0018": SAMPLE_VOL["0018"] - 335}))])[0]
+    # 개별 값 자체가 어긋남 (개별 합 ≠ 0)
+    broken = parse_out_block([out_row(date(2013, 8, 8), vol=dict(SAMPLE_VOL, **{"0009": SAMPLE_VOL["0009"] + 10}))])[0]
+    assert ok.mismatch() is None
+    assert with_state.mismatch() == (MISMATCH_INSTITUTION_INCLUDES_STATE, -335)
+    assert inst_unknown.mismatch()[0] == MISMATCH_OTHER
+    assert broken.mismatch()[0] == MISMATCH_OTHER
+
+
+def test_mismatches_are_logged_once_per_kind(caplog):
+    days = parse_out_block(
+        [out_row(date(2013, 8, d), vol=with_state_in_institution(d)) for d in range(5, 10)]
+        + [out_row(date(2014, 1, 2), vol=dict(SAMPLE_VOL, **{"0009": SAMPLE_VOL["0009"] + 1}))]
+        + [out_row(date(2026, 12, 21))])
+    with caplog.at_level(logging.INFO, logger="finminer_collector.investor_flow"):
+        counts = log_sum_mismatches("000050", days)
+    assert counts == {MISMATCH_INSTITUTION_INCLUDES_STATE: 5, MISMATCH_OTHER: 1}
+    records = [r for r in caplog.records if getattr(r, "event", None) == "sum_mismatch"]
+    assert len(records) == 2                      # 6일이 어긋나도 종류마다 한 줄
+    inst = next(r for r in records if r.kind == MISMATCH_INSTITUTION_INCLUDES_STATE)
+    assert (inst.levelno, inst.count, inst.first_date, inst.last_date, inst.max_diff) == \
+        (logging.INFO, 5, "2013-08-05", "2013-08-09", 9)
+    other = next(r for r in records if r.kind == MISMATCH_OTHER)
+    assert other.levelno == logging.WARNING and "2014-01-02" in other.getMessage()
+
+
+def test_consistent_days_log_nothing(caplog):
+    with caplog.at_level(logging.INFO, logger="finminer_collector.investor_flow"):
+        assert log_sum_mismatches("005930", parse_out_block([out_row(date(2026, 12, 21))])) == {}
+    assert not [r for r in caplog.records if getattr(r, "event", None) == "sum_mismatch"]
