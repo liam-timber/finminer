@@ -34,7 +34,7 @@ PostgreSQL·Redis는 루트에서 `docker compose up -d`로 띄운다.
 | `retry_failures.py` | 미해결 실패(`collection_failure`) 재수집 |
 | `daily_price.py` | 원주가 일봉 (t8410 → `daily_price`, 첫 거래일로 상장일) |
 | `investor_flow.py` | 투자자별 일별 순매수 (t1717 → `daily_investor_flow`) |
-| `log.py` | 로그에서 키·토큰·비밀번호 마스킹 |
+| `log.py` | 로그 마스킹, JSON 형식, 작업 문맥, 작업 종류별·날짜별 파일 (`LOG_DIR`) |
 
 ## 작업 큐 (Redis Streams)
 

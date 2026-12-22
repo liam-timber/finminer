@@ -52,3 +52,6 @@ tr_cd/
 .venv/
 __pycache__/
 *.pyc
+
+# 수집기 로그 파일 (#92)
+logs/

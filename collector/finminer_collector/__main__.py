@@ -91,7 +91,8 @@ def _main() -> None:
     args = parser.parse_args()
 
     settings = get_settings()
-    setup_logging(settings.secret_values(), level=settings.log_level, fmt=settings.log_format)
+    setup_logging(settings.secret_values(), level=settings.log_level, fmt=settings.log_format,
+                  log_dir=settings.log_dir, job_types=HANDLERS.keys())
     client = connect_redis(settings)
     queue = JobQueue(client, settings)
 

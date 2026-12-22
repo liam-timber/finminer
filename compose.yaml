@@ -74,7 +74,13 @@ services:
       - 'REDIS_HOST=redis'
       - 'REDIS_PORT=6379'
       - 'LOG_FORMAT=json'
+      - 'LOG_DIR=/logs'
       - 'TZ=Asia/Seoul'
+    # 작업 종류별·날짜별 로그 파일 (#92): logs/collector/<작업 종류>/<YYYY-MM-DD>.log. 재배포해도 남는다.
+    # 서버 계정 uid로 실행해 파일을 sudo 없이 읽는다 (scripts/deploy.sh·enqueue.sh가 HOST_UID·HOST_GID를 넘김)
+    user: '${HOST_UID:-10001}:${HOST_GID:-10001}'
+    volumes:
+      - './logs/collector:/logs'
     depends_on:
       postgres:
         condition: service_healthy

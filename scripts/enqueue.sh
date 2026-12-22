@@ -32,6 +32,10 @@ else
 fi
 
 cd "$root"
+mkdir -p logs/collector
+export HOST_UID HOST_GID
+HOST_UID="$(id -u)"
+HOST_GID="$(id -g)"
 err_file="$(mktemp)"
 trap 'rm -f "$err_file"' EXIT
 output="$(docker compose --profile collector run --rm --no-deps -T collector "${command[@]}" 2>"$err_file")"
@@ -49,5 +53,7 @@ printf '{"ts":"%s","event":"cron_enqueue","command":"%s","exit":%d,"result":"%s"
 
 if [ $status -ne 0 ]; then
   cat "$err_file" >&2
+else
+  printf '%s\n' "$(printf '%s' "$output" | tail -n 1)"
 fi
 exit $status

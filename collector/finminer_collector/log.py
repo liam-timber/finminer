@@ -5,6 +5,9 @@
 - 작업 문맥: 워커가 작업을 처리하는 동안의 로그에는 job_type, job_id, run_id, attempt가 자동으로 붙는다.
 - 집계용 필드: log.info(..., extra={"event": "job_done", "duration_ms": ...})처럼 EXTRA_FIELDS에 있는 키는
   JSON 필드로 따로 나간다.
+- 파일 보관 (#92): log_dir을 주면 stdout과 함께 <log_dir>/<작업 종류>/<YYYY-MM-DD>.log에도 JSON 한 줄씩 쓴다.
+  작업 밖 로그(워커 시작, Redis 오류 등)와 등록되지 않은 작업 종류는 <log_dir>/worker/. 날짜는 KST.
+  재배포로 컨테이너가 바뀌어도 남는다. 보관 기간이 지난 파일은 cron이 지운다 (deploy/crontab.example).
 """
 
 from __future__ import annotations
@@ -12,8 +15,9 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import os
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
@@ -114,14 +118,58 @@ class TextFormatter(logging.Formatter):
         return datetime.fromtimestamp(record.created, KST).isoformat(sep=" ", timespec="seconds")
 
 
-def setup_logging(secrets: list[str] | None = None, level: int | str = logging.INFO, fmt: str = "text") -> None:
+WORKER_LOG_FOLDER = "worker"
+
+
+class JobFileHandler(logging.Handler):
+    """<base>/<작업 종류>/<KST 날짜>.log에 한 줄씩 덧붙인다.
+
+    - 레코드마다 파일을 append로 열고 닫는다. 워커 여러 개(프로세스)가 같은 파일에 써도 한 줄이 한 번의
+      write라 줄이 섞이지 않고, 날짜가 바뀌면 자연히 새 파일이 된다 (회전 경합 없음). 수집 로그 양에는 충분히 빠르다.
+    - 폴더 이름은 등록된 작업 종류만 쓴다. 큐 메시지의 type은 밖에서 들어올 수 있어(관리 API 등)
+      그대로 경로에 쓰면 폴더가 마구 생기거나 경로를 벗어날 수 있다.
+    """
+
+    def __init__(self, base_dir: str, job_types: Collection[str]) -> None:
+        super().__init__()
+        self.base_dir = base_dir
+        self.job_types = frozenset(job_types)
+        self._made: set[str] = set()
+
+    def folder_for(self, job_type: str | None) -> str:
+        return job_type if job_type in self.job_types else WORKER_LOG_FOLDER
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            folder = self.folder_for(_job_context.get().get("job_type"))
+            day = datetime.fromtimestamp(record.created, KST).date().isoformat()
+            directory = os.path.join(self.base_dir, folder)
+            if directory not in self._made:
+                os.makedirs(directory, exist_ok=True)
+                self._made.add(directory)
+            line = self.format(record).replace("\n", " ") + "\n"
+            with open(os.path.join(directory, f"{day}.log"), "a", encoding="utf-8") as f:
+                f.write(line)
+        except Exception:  # noqa: BLE001 - 로그 파일 문제로 수집이 멈추면 안 된다
+            self.handleError(record)
+
+
+def setup_logging(secrets: list[str] | None = None, level: int | str = logging.INFO, fmt: str = "text",
+                  *, log_dir: str | None = None, job_types: Collection[str] = ()) -> None:
     if fmt not in ("text", "json"):
         raise ValueError(f"LOG_FORMAT은 text 또는 json: {fmt}")
+    masking = SecretMaskingFilter(secrets)
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter() if fmt == "json" else TextFormatter())
-    handler.addFilter(SecretMaskingFilter(secrets))
+    handler.addFilter(masking)
+    handlers: list[logging.Handler] = [handler]
+    if log_dir:
+        file_handler = JobFileHandler(log_dir, job_types)
+        file_handler.setFormatter(JsonFormatter())  # 파일은 항상 JSON (검색·Loki용)
+        file_handler.addFilter(masking)
+        handlers.append(file_handler)
     root = logging.getLogger()
-    root.handlers[:] = [handler]
+    root.handlers[:] = handlers
     root.setLevel(level if isinstance(level, int) else level.upper())
     # httpx는 요청마다 INFO를 남긴다 (URL에 비밀 값은 없지만 양이 많음)
     logging.getLogger("httpx").setLevel(logging.WARNING)

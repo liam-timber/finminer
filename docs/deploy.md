@@ -73,7 +73,8 @@ cron은 작업을 넣기만 한다. 서버가 꺼져 있던 시각의 작업은 
 
 | 로그 | 위치 | 보는 법 |
 |---|---|---|
-| 수집 워커 | collector 컨테이너 stdout (JSON 한 줄씩, 20MB × 5 회전) | `docker compose --profile collector logs -f collector` |
+| **수집 워커 (파일, 보관용)** | `~/dev/finminer/logs/collector/<작업 종류>/<YYYY-MM-DD>.log` (JSON 한 줄씩, KST 날짜, 90일). 작업 밖 로그는 `worker/`. **재배포해도 남음** | `tail -f logs/collector/ls.daily_price/$(date +%F).log` |
+| 수집 워커 (stdout) | collector 컨테이너 stdout (JSON 한 줄씩, 20MB × 5 회전). 컨테이너를 새로 만들면 지워짐 | `docker compose --profile collector logs -f collector` |
 | cron 넣기 결과 | `~/app/logs/enqueue.log` (JSON 한 줄씩) | `tail ~/app/logs/enqueue.log` |
 | 실행 이력 | DB `collection_run`, 실패는 `collection_failure` | 아래 SQL |
 | 백업 | `~/app/backup/backup.log` | |
@@ -86,11 +87,17 @@ cron은 작업을 넣기만 한다. 서버가 꺼져 있던 시각의 작업은 
 | `job_type`, `job_id`, `run_id`, `attempt` | 작업 처리 중인 로그에 자동으로 붙음 |
 | `event` | `job_start`, `job_done`(`status`, `duration_ms`, `total_count`, `success_count`), `job_gave_up`, `ls_retry`(`tr_cd`, `retry_attempt`, `delay_sec`), `ls_retry_exhausted`, `target_failed`(`stock_code`, `error_code`), `price_anomaly`(`stock_code`, `count`. OHLC 불일치, 종목마다 한 줄), `sum_mismatch`(`kind`, `stock_code`, `count`, `first_date`, `last_date`, `max_diff`. 종목마다 한 줄), `redis_error`(`delay_sec`, `count`)·`redis_recovered`, `fatal`(비정상 종료), `enqueued`, `backfill_enqueued` |
 
+- 로그 파일은 서버 계정 소유라 `sudo` 없이 읽는다. 컨테이너가 서버 계정 uid로 돌기 때문 (`HOST_UID`, `scripts/deploy.sh`·`enqueue.sh`가 넘김)
+- `logs/collector`는 스크립트가 먼저 만든다. Docker가 대신 만들면 root 소유가 돼 컨테이너가 쓰지 못한다
+- 90일 지난 파일은 cron이 지운다 ([`deploy/crontab.example`](../deploy/crontab.example))
+
 자주 쓰는 확인:
 
 ```bash
-# 경고 이상만
-docker compose --profile collector logs --no-log-prefix collector | grep -E '"level": "(WARNING|ERROR)"'
+# 오늘 경고 이상만 (모든 작업)
+grep -h -E '"level": "(WARNING|ERROR)"' logs/collector/*/$(date +%F).log
+# 작업 종류별 오늘 완료 건수
+grep -c '"event": "job_done"' logs/collector/*/$(date +%F).log
 # LS 재시도가 얼마나 나는지
 docker compose --profile collector logs --no-log-prefix collector | grep -c '"event": "ls_retry"'
 ```
