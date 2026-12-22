@@ -2,7 +2,7 @@
 
     uv run python -m finminer_collector worker
     uv run python -m finminer_collector enqueue <작업종류> --params '{"key": "value"}' --target-date 2026-12-21
-    uv run python -m finminer_collector backfill ls.investor_flow --from 2004-01-02 --to 2026-12-21
+    uv run python -m finminer_collector backfill ls.investor_flow ls.daily_price --to 2026-12-21
 """
 
 import argparse
@@ -19,18 +19,24 @@ from .log import setup_logging
 
 log = logging.getLogger("finminer_collector")
 
-# 종목별로 쪼개 넣을 수 있는 백필 작업 → 대상 목록 params 이름
-BACKFILL_TARGETS = {"ls.investor_flow": "stock_codes"}
+# 종목별로 쪼개 넣을 수 있는 백필 작업 → (대상 목록 params 이름, 기본 시작일 = 출처에 데이터가 있는 첫날)
+BACKFILL_TARGETS: dict[str, tuple[str, str]] = {
+    "ls.investor_flow": ("stock_codes", "2004-01-02"),   # t1717: 그 전은 전부 0 (실측)
+    "ls.daily_price": ("stock_codes", "1985-01-04"),     # t8410: 일봉 시작일 (실측). 이 날부터면 상장일도 채움
+}
 
 
 def _backfill(args, settings, queue: JobQueue) -> None:
-    """그날(--to) 상장 중인 종목마다 작업 하나씩 넣는다. 종목 하나가 실패해도 다른 종목에 영향이 없다."""
-    target_param = BACKFILL_TARGETS.get(args.type)
-    if target_param is None:
-        raise SystemExit(f"종목별 백필을 지원하지 않는 작업: {args.type} (지원: {', '.join(BACKFILL_TARGETS)})")
-    start, end = date.fromisoformat(args.from_date), date.fromisoformat(args.to_date)
-    if start > end:
-        raise SystemExit("--from이 --to보다 늦습니다")
+    """그날(--to) 상장 중인 종목마다 작업을 넣는다. 작업 종류를 여러 개 주면 종목마다 번갈아 넣어서
+    워커 여러 개가 서로 다른 TR(호출 한도 버킷이 따로)을 동시에 쓰게 한다."""
+    unknown = [t for t in args.types if t not in BACKFILL_TARGETS]
+    if unknown:
+        raise SystemExit(f"종목별 백필을 지원하지 않는 작업: {', '.join(unknown)} (지원: {', '.join(BACKFILL_TARGETS)})")
+    end = date.fromisoformat(args.to_date)
+    starts = {t: date.fromisoformat(args.from_date or BACKFILL_TARGETS[t][1]) for t in args.types}
+    for t, start in starts.items():
+        if start > end:
+            raise SystemExit(f"{t}: 시작일 {start}이 --to {end}보다 늦습니다")
 
     pool = create_pool(settings.postgres_conninfo(), max_size=1)
     try:
@@ -45,14 +51,17 @@ def _backfill(args, settings, queue: JobQueue) -> None:
         codes = codes[: args.limit]
     if not codes:
         raise SystemExit("대상 종목이 없습니다. ls.stock_master를 먼저 돌리세요")
-    if len(codes) > settings.job_stream_maxlen // 2:
-        raise SystemExit(f"한 번에 {len(codes)}개는 스트림 보관 한도({settings.job_stream_maxlen})에 비해 많습니다. --limit로 나누세요")
+    total = len(codes) * len(args.types)
+    if total > settings.job_stream_maxlen // 2:
+        raise SystemExit(f"한 번에 {total}개는 스트림 보관 한도({settings.job_stream_maxlen})에 비해 많습니다. --limit로 나누세요")
 
     for code in codes:
-        queue.enqueue(Job(type=args.type, params={target_param: [code], "from": start.isoformat(), "to": end.isoformat()}))
-    log.info("백필 작업 %d개 넣음: %s %s~%s", len(codes), args.type, start, end,
-             extra={"event": "backfill_enqueued", "count": len(codes)})
-    print(f"{len(codes)}개 작업을 넣었습니다 ({args.type} {start}~{end})")
+        for t in args.types:
+            target_param = BACKFILL_TARGETS[t][0]
+            queue.enqueue(Job(type=t, params={target_param: [code], "from": starts[t].isoformat(), "to": end.isoformat()}))
+    ranges = ", ".join(f"{t} {starts[t]}~{end}" for t in args.types)
+    log.info("백필 작업 %d개 넣음: %s", total, ranges, extra={"event": "backfill_enqueued", "count": total})
+    print(f"{total}개 작업을 넣었습니다 (종목 {len(codes)}개 × {len(args.types)}종: {ranges})")
 
 
 def main() -> None:
@@ -74,9 +83,9 @@ def _main() -> None:
     enq.add_argument("type")
     enq.add_argument("--params", default="{}")
     enq.add_argument("--target-date")
-    bf = sub.add_parser("backfill", help="종목마다 백필 작업 넣기")
-    bf.add_argument("type")
-    bf.add_argument("--from", dest="from_date", required=True)
+    bf = sub.add_parser("backfill", help="종목마다 백필 작업 넣기 (여러 종류면 번갈아)")
+    bf.add_argument("types", nargs="+", metavar="type")
+    bf.add_argument("--from", dest="from_date", help="모든 종류에 같은 시작일 (없으면 종류별 기본값)")
     bf.add_argument("--to", dest="to_date", required=True)
     bf.add_argument("--limit", type=int, help="앞에서부터 이 개수만 (시험용)")
     args = parser.parse_args()
