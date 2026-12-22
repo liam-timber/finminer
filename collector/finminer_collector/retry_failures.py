@@ -38,6 +38,7 @@ QUEUED_TTL_SEC = 6 * 3600  # 그 안에 처리되지 않으면 다시 넣을 수
 # 종목 단위 재수집을 지원하는 작업 → 대상 목록을 받는 params 이름
 TARGET_PARAMS: dict[str, str] = {
     "ls.investor_flow": "stock_codes",
+    "ls.daily_price": "stock_codes",
 }
 
 

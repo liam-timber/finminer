@@ -5,7 +5,7 @@
 #   scripts/enqueue.sh ls.stock_master --target-date today
 #   scripts/enqueue.sh ls.investor_flow --target-date today
 #   scripts/enqueue.sh collector.retry_failures
-#   scripts/enqueue.sh backfill ls.investor_flow --from 2004-01-02 --to today
+#   scripts/enqueue.sh backfill ls.investor_flow ls.daily_price --to today
 #
 # 'today'는 KST 오늘 날짜로 바꾼다. 결과는 $FINMINER_LOG_DIR/enqueue.log (기본 ~/app/logs)에 JSON 한 줄로 남긴다.
 set -uo pipefail

@@ -38,7 +38,8 @@ class Settings(BaseSettings):
     # 작업 큐
     job_stream: str = "job:collect"
     job_group: str = "collectors"
-    job_stream_maxlen: int = 10_000
+    # 스트림 보관 한도 (처리한 작업도 이만큼 남는다). 전 종목 × 여러 작업 백필(약 5,500개)이 들어가게
+    job_stream_maxlen: int = 50_000
     job_max_attempts: int = 3
     # 이 시간(ms) 동안 ACK 없이 멈춘 작업은 다른 워커가 회수한다
     job_claim_idle_ms: int = 5 * 60 * 1000

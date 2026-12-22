@@ -18,7 +18,7 @@ cron ── scripts/enqueue.sh ──▶ redis 작업 큐 ──▶ collector �
 | 컨테이너 | 띄우는 법 | 비고 |
 |---|---|---|
 | postgres, redis | `docker compose up -d --wait postgres redis` | 포트는 127.0.0.1에만 |
-| collector | `docker compose --profile collector up -d collector` | non-root, 읽기 전용 파일 시스템, 권한 없음, 열린 포트 없음 |
+| collector | `docker compose --profile collector up -d collector` | 워커 2개(`scale: 2`). non-root, 읽기 전용 파일 시스템, 권한 없음, 열린 포트 없음 |
 | flyway | `docker compose --profile migrate run --rm flyway` | API의 Flyway와 같은 이력 테이블 |
 
 collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(compose 자동 기동)이나 `docker compose up`에서는 뜨지 않는다.
@@ -42,13 +42,14 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
 3. **종목 마스터 첫 수집**: `scripts/enqueue.sh ls.stock_master --target-date today`
    - `docker compose --profile collector logs -f collector`로 끝날 때까지 본다 (약 2,800종목, 호출 2번)
 
-4. **수급 백필 시험 → 전체**
+4. **일봉·수급 백필 시험 → 전체** (일봉은 1985-01-04부터, 수급은 2004-01-02부터가 기본)
    ```bash
-   scripts/enqueue.sh backfill ls.investor_flow --from 2004-01-02 --to today --limit 5   # 5종목 시험
-   scripts/enqueue.sh backfill ls.investor_flow --from 2004-01-02 --to today             # 전 종목 (약 19시간)
+   scripts/enqueue.sh backfill ls.investor_flow ls.daily_price --to today --limit 5
+   scripts/enqueue.sh backfill ls.investor_flow ls.daily_price --to today
    ```
-   - 종목마다 작업 1개. 한 종목이 실패해도 다른 종목은 계속된다
-   - 매일 수집과 같은 큐·같은 호출 한도 버킷을 쓰므로 겹쳐도 초당 한도를 넘지 않는다
+   - 종목마다 두 작업을 번갈아 넣는다. 워커 2개가 t1717·t8410을 동시에 처리 (TR마다 호출 한도 버킷이 따로)
+   - 예상: 수급 약 19시간, 일봉 약 10시간이 겹쳐서 돈다. 한 종목이 실패해도 다른 종목은 계속된다
+   - 일봉 백필이 끝나면 1985년 이후 상장 종목의 `listed_date`(첫 거래일)가 채워진다
 
 5. **cron 등록**: `crontab -e`에 [`deploy/crontab.example`](../deploy/crontab.example)의 줄을 붙여 넣는다 (기존 백업 줄은 유지)
 
@@ -61,7 +62,7 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
 | 시각 | 작업 | 비고 |
 |---|---|---|
 | 평일 07:30 | `ls.stock_master` | 장 전. 신규 상장·종목명·시장 변경, 폐지(추정) |
-| 평일 18:30 | `ls.investor_flow` 그날 | 장 마감 후 (확정 시각은 확인 필요) |
+| 평일 18:30 | `ls.daily_price`, `ls.investor_flow` 그날 | 장 마감 후, 워커 2개가 동시에 (확정 시각은 확인 필요) |
 | 21:00, 00:00, 03:00, 06:00 | `collector.retry_failures` | 미해결 실패 재수집 |
 | 03:30 | DB 백업 (기존) | `pg_dump` → GCS |
 
@@ -83,7 +84,7 @@ cron은 작업을 넣기만 한다. 서버가 꺼져 있던 시각의 작업은 
 |---|---|
 | `ts`, `level`, `logger`, `msg` | 시각(KST), 수준, 모듈, 메시지 |
 | `job_type`, `job_id`, `run_id`, `attempt` | 작업 처리 중인 로그에 자동으로 붙음 |
-| `event` | `job_start`, `job_done`(`status`, `duration_ms`, `total_count`, `success_count`), `job_gave_up`, `ls_retry`(`tr_cd`, `retry_attempt`, `delay_sec`), `ls_retry_exhausted`, `target_failed`(`stock_code`, `error_code`), `sum_mismatch`(`kind`, `stock_code`, `count`, `first_date`, `last_date`, `max_diff`. 종목마다 한 줄), `redis_error`(`delay_sec`, `count`)·`redis_recovered`, `fatal`(비정상 종료), `enqueued`, `backfill_enqueued` |
+| `event` | `job_start`, `job_done`(`status`, `duration_ms`, `total_count`, `success_count`), `job_gave_up`, `ls_retry`(`tr_cd`, `retry_attempt`, `delay_sec`), `ls_retry_exhausted`, `target_failed`(`stock_code`, `error_code`), `price_anomaly`(`stock_code`, `count`. OHLC 불일치, 종목마다 한 줄), `sum_mismatch`(`kind`, `stock_code`, `count`, `first_date`, `last_date`, `max_diff`. 종목마다 한 줄), `redis_error`(`delay_sec`, `count`)·`redis_recovered`, `fatal`(비정상 종료), `enqueued`, `backfill_enqueued` |
 
 자주 쓰는 확인:
 

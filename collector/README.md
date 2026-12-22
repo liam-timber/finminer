@@ -32,6 +32,7 @@ PostgreSQL·Redis는 루트에서 `docker compose up -d`로 띄운다.
 | `sources/ls.py` | LS증권 어댑터 (토큰 공유, TR별 호출 제한, 연속 조회) |
 | `stock_master.py` | 종목 마스터 (t9945 → `stock`, `stock_history`) |
 | `retry_failures.py` | 미해결 실패(`collection_failure`) 재수집 |
+| `daily_price.py` | 원주가 일봉 (t8410 → `daily_price`, 첫 거래일로 상장일) |
 | `investor_flow.py` | 투자자별 일별 순매수 (t1717 → `daily_investor_flow`) |
 | `log.py` | 로그에서 키·토큰·비밀번호 마스킹 |
 
@@ -57,6 +58,7 @@ XADD job:collect  {"job": "{\"type\": \"...\", \"params\": {...}, \"target_date\
 |---|---|---|
 | `ls.stock_master` | LS t9945 현재 상장 종목 반영: 신규·종목명·시장 변경(이력)·폐지(추정). ETF·ETN·X클래스 제외 | 없음 (target_date 없으면 오늘) |
 | `ls.investor_flow` | LS t1717 투자자별 일별 순매수 (KRX, 투자자 15종, 가로형 1행/일) | `stock_codes`(없으면 그날 상장 중 전 종목), `from`, `to` (없으면 target_date 하루) |
+| `ls.daily_price` | LS t8410 원주가 일봉 (KRX, sujung=N). 1985-01-04부터 받으면 첫 거래일로 `listed_date`를 채움 | `stock_codes`, `from`, `to` (없으면 target_date 하루) |
 | `collector.retry_failures` | 미해결 실패를 원래 조건으로 다시 넣음. 종목 단위 실패는 실패한 종목만, 작업 전체 실패는 작업 전체. 성공하면 해결, 또 실패하면 `retry_count` 증가 | `job_names`, `max_retry_count`(기본 5), `limit` |
 
 ```bash
@@ -64,8 +66,8 @@ XADD job:collect  {"job": "{\"type\": \"...\", \"params\": {...}, \"target_date\
 uv run python -m finminer_collector enqueue ls.stock_master --target-date 2026-12-21
 # 매일 (장 마감 후): 상장 중 전 종목, 그날 하루
 uv run python -m finminer_collector enqueue ls.investor_flow --target-date 2026-12-21
-# 백필: 종목별로. t1717은 2004-01-02부터 값이 있고 한 번에 약 250거래일씩 받는다 (초당 1회)
-uv run python -m finminer_collector enqueue ls.investor_flow --params '{"stock_codes": ["005930"], "from": "2004-01-02", "to": "2026-12-21"}'
+# 백필: 종목마다 작업 하나씩, 여러 종류면 번갈아 (기본 시작일: 수급 2004-01-02, 일봉 1985-01-04)
+uv run python -m finminer_collector backfill ls.investor_flow ls.daily_price --to 2026-12-21 --limit 5
 ```
 
 재수집:
