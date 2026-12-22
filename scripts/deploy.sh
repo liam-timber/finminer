@@ -35,6 +35,14 @@ main() {
   [ "$(stat -c %a .env 2>/dev/null || stat -f %Lp .env)" = "600" ] || echo "경고: .env 권한이 600이 아닙니다 (chmod 600 .env)"
   scripts/check-env.sh
 
+  step "로그 폴더"
+  # 없으면 Docker가 root 소유로 만들어 컨테이너(서버 계정 uid)가 쓰지 못한다
+  mkdir -p logs/collector
+  export HOST_UID HOST_GID
+  HOST_UID="$(id -u)"
+  HOST_GID="$(id -g)"
+  echo "logs/collector (uid ${HOST_UID})"
+
   step "postgres·redis"
   docker compose up -d --wait postgres redis
 

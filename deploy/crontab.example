@@ -15,4 +15,7 @@ PATH=/usr/local/bin:/usr/bin:/bin
 # 실패 재수집: 저녁 수집 뒤부터 3시간마다
 0 21,0,3,6 * * *  /home/liam/dev/finminer/scripts/enqueue.sh collector.retry_failures
 
+# 수집기 로그 파일 90일 보관 (#92)
+15 4 * * *  find /home/liam/dev/finminer/logs/collector -name '*.log' -mtime +90 -delete
+
 # DB 백업 (기존): 30 3 * * * /home/liam/app/backup/pg_backup.sh >> /home/liam/app/backup/backup.log 2>&1
