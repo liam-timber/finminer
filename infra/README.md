@@ -10,6 +10,7 @@ finminer GCP 인프라를 Pulumi(Python)로 관리합니다. 2026-12-18 콘솔�
 | 네트워크 | VPC `finminer-vpc`, 서브넷 `finminer-seoul`(10.10.0.0/24), 방화벽 `finminer-allow-iap-ssh`(IAP SSH만), Router, Cloud NAT, 출구 고정 IP |
 | 권한 | 서비스 계정 `finminer-vm` (로그 작성자, 모니터링 측정항목 작성자) |
 | 서버 | VM `finminer-dev` (asia-northeast3-c, e2-standard-4, 외부 IP 없음), 부팅·데이터 디스크 각 30GB |
+| 가동 일정 | 인스턴스 일정 `finminer-dev-schedule` (평일 06:00 시작, 매일 21:30 종료, Asia/Seoul), Compute Engine 서비스 에이전트에 이 VM만 시작·종료 권한 (#97) |
 | 백업 | 스냅샷 일정 2개(데이터·부팅), 백업 버킷과 VM 권한(올리기·읽기만) |
 | 알림 | 데이터 디스크 사용률 70% 초과 |
 
