@@ -36,8 +36,8 @@ class FinminerApplicationTests {
 			""".trimIndent(),
 			String::class.java,
 		)
-		// V1 15개 + V2 daily_investor_flow (V3는 컬럼 변경만)
-		assertEquals(16, tables.size, "테이블 수: $tables")
+		// V1 15개 + V2 daily_investor_flow (V3는 컬럼 변경만) + V4 price_adjustment_event
+		assertEquals(17, tables.size, "테이블 수: $tables")
 	}
 
 	@Test

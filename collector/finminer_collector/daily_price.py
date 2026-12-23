@@ -99,8 +99,10 @@ def parse_rows(rows: Sequence[dict[str, Any]]) -> list[Bar]:
     return bars
 
 
-def fetch_range(client: LsClient, stock_code: str, start: date, end: date) -> list[Bar]:
-    """start~end(포함) 원주가 일봉, 날짜 오름차순."""
+def fetch_range(client: LsClient, stock_code: str, start: date, end: date, *, sujung: str = "N") -> list[Bar]:
+    """start~end(포함) 일봉, 날짜 오름차순. sujung=N 원주가(저장용), Y = LS 수정주가(수정 계수 추출용, #20)."""
+    if sujung not in ("N", "Y"):
+        raise ValueError(f"sujung은 N 또는 Y: {sujung}")
     def next_block(block: dict[str, Any], response: LsResponse) -> dict[str, Any]:
         cts = (response.body.get("t8410OutBlock") or {}).get("cts_date", "")
         return {"t8410InBlock": {**block["t8410InBlock"], "cts_date": cts}}
@@ -108,7 +110,7 @@ def fetch_range(client: LsClient, stock_code: str, start: date, end: date) -> li
     first = {"t8410InBlock": {
         "shcode": stock_code, "gubun": "2", "qrycnt": PAGE_SIZE,
         "sdate": start.strftime("%Y%m%d"), "edate": end.strftime("%Y%m%d"),
-        "cts_date": "", "comp_yn": "N", "sujung": "N",
+        "cts_date": "", "comp_yn": "N", "sujung": sujung,
     }}
     bars: dict[date, Bar] = {}
     for response in client.paginate(TR_CD, first, next_in_block=next_block):

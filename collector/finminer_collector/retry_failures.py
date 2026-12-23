@@ -39,6 +39,7 @@ QUEUED_TTL_SEC = 6 * 3600  # 그 안에 처리되지 않으면 다시 넣을 수
 TARGET_PARAMS: dict[str, str] = {
     "ls.investor_flow": "stock_codes",
     "ls.daily_price": "stock_codes",
+    "ls.price_adjustment": "stock_codes",
 }
 
 

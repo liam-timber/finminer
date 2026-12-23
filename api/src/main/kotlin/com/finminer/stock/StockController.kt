@@ -26,6 +26,7 @@ class StockController(
     private val searchIndex: StockSearchIndex,
     private val queries: StockQueryRepository,
     private val flows: InvestorFlowQueryRepository,
+    private val adjustments: PriceAdjustmentRepository,
 ) {
 
     @Operation(
@@ -51,9 +52,11 @@ class StockController(
 
     @Operation(
         summary = "일봉",
-        description = "원주가 일봉, 날짜 오름차순. Lightweight Charts에 바로 넣는 형식. " +
+        description = "일봉, 날짜 오름차순. Lightweight Charts에 바로 넣는 형식. " +
             "기본은 최근 거래일까지 1년. 최대 $MAX_BARS 개 (1985년부터 전체도 들어감). " +
-            "원주가라 분할·증자일에 가격이 끊긴다 (수정주가는 #20 이후 adjusted=true).",
+            "adjusted=false(기본): 원주가, 분할·증자일에 가격이 끊긴다. " +
+            "adjusted=true: 수정주가 (분할·병합·증자 반영, 현금배당 미반영, 소수 둘째 자리). 거래량도 수정. " +
+            "수정주가는 오늘 기준이라 과거 시점에 몰랐던 이벤트가 반영돼 있다 (가격 수준 조건엔 원주가).",
     )
     @GetMapping("/{code}/daily")
     fun daily(
@@ -63,23 +66,29 @@ class StockController(
         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) from: LocalDate?,
         @Parameter(description = "끝 날짜 (기본: 최근 거래일)", example = "2026-12-22")
         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) to: LocalDate?,
-        @Parameter(description = "수정주가 여부. 지금은 false(원주가)만 지원")
+        @Parameter(description = "true면 수정주가 (#20)")
         @RequestParam(defaultValue = "false") adjusted: Boolean,
     ): DailyBarsResponse {
         val stockCode = code.uppercase()
-        if (adjusted) {
-            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "수정주가는 아직 제공하지 않습니다 (#20). adjusted=false로 요청하세요")
-        }
         val result = queries.findDailyBars(stockCode, from, to, MAX_BARS)
             ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "종목을 찾을 수 없습니다: $code")
         if (result.from.isAfter(result.to)) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "from(${result.from})이 to(${result.to})보다 늦습니다")
         }
-        val bars = result.bars
-        if (bars.size > MAX_BARS) {
+        if (result.bars.size > MAX_BARS) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "기간이 너무 깁니다. 한 번에 최대 $MAX_BARS 개까지 (기간을 나눠 요청하세요)")
         }
-        return DailyBarsResponse(code = stockCode, adjusted = false, bars = bars)
+        if (!adjusted) return DailyBarsResponse(code = stockCode, adjusted = false, bars = result.bars)
+
+        val events = adjustments.findEvents(result.stockId)
+        return DailyBarsResponse(
+            code = stockCode,
+            adjusted = true,
+            bars = PriceAdjustment.apply(result.bars, events),
+            adjustments = events
+                .filter { !it.date.isBefore(result.from) && !it.date.isAfter(result.to) }
+                .map { AdjustmentEvent(it.date, plain(it.ratio), it.method) },
+        )
     }
 
     @Operation(
@@ -109,6 +118,9 @@ class StockController(
         }
         return InvestorFlowResponse(code = stockCode, days = result.days)
     }
+
+    /** 0.0200000000 → 0.02, 50.0000000000 → 50 (5E+1처럼 지수 표기가 되지 않게) */
+    private fun plain(x: java.math.BigDecimal) = x.stripTrailingZeros().let { if (it.scale() < 0) it.setScale(0) else it }
 
     companion object {
         /** 단축코드: 숫자 6자리, 최근 상장 종목은 영문이 섞임 (예: 0001A0) */

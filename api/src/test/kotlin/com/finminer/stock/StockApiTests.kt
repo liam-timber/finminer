@@ -43,7 +43,7 @@ class StockApiTests {
 
     @AfterEach
     fun clean() {
-        jdbc.execute("TRUNCATE daily_investor_flow, daily_price, stock, company RESTART IDENTITY CASCADE")
+        jdbc.execute("TRUNCATE price_adjustment_event, daily_investor_flow, daily_price, stock, company RESTART IDENTITY CASCADE")
         index.refresh()
     }
 
@@ -191,11 +191,46 @@ class StockApiTests {
     }
 
     @Test
-    fun `일봉 오류 - 없는 종목 404, 거꾸로 된 기간·수정주가 400`() {
+    fun `일봉 오류 - 없는 종목 404, 거꾸로 된 기간 400`() {
         assertThat(mvc.get().uri("/api/stocks/999999/daily")).hasStatus(HttpStatus.NOT_FOUND)
         assertThat(mvc.get().uri("/api/stocks/005930/daily?from=2026-12-22&to=2026-01-01")).hasStatus(HttpStatus.BAD_REQUEST)
-        assertThat(mvc.get().uri("/api/stocks/005930/daily?adjusted=true")).hasStatus(HttpStatus.BAD_REQUEST)
         assertThat(mvc.get().uri("/api/stocks/005930/daily?from=2026-13-01")).hasStatus(HttpStatus.BAD_REQUEST)
+    }
+
+    @Test
+    fun `수정주가 - 이벤트 이전 가격에 비율을 곱하고 거래량은 나눈다`() {
+        // 005930 2018-05-04 50:1 분할 모양. seed의 2026-12 일봉 2개는 이벤트 뒤라 그대로
+        val id = jdbc.queryForObject("SELECT id FROM stock WHERE stock_code = '005930' AND delisted_date IS NULL", Int::class.java)!!
+        jdbc.update(
+            """INSERT INTO daily_price (stock_id, trade_date, open_price, high_price, low_price, close_price, volume, source)
+               VALUES (?, '2018-05-03', 2650000, 2660000, 2600000, 2650000, 1000, 'LS'),
+                      (?, '2018-05-04', 53000, 53900, 51800, 51900, 39565391, 'LS')""",
+            id, id,
+        )
+        jdbc.update(
+            """INSERT INTO price_adjustment_event (stock_id, event_date, ratio, method, source)
+               VALUES (?, '2018-05-04', 0.02, 'LS_RATE', 'LS'), (?, '2026-12-22', 0.9103, 'LS_ADJ_INFERRED', 'LS')""",
+            id, id,
+        )
+        val result = mvc.get().uri("/api/stocks/005930/daily?from=2018-05-01&to=2026-12-31&adjusted=true").exchange()
+        assertThat(result).hasStatusOk()
+        val json = assertThat(result).bodyJson()
+        json.extractingPath("$.adjusted").isEqualTo(true)
+        json.extractingPath("$.bars[*].time").isEqualTo(listOf("2018-05-03", "2018-05-04", "2026-12-19", "2026-12-22"))
+        // 2018-05-03: 2,650,000 × 0.02 × 0.9103 = 48,245.9 / 거래량 1000 ÷ 0.018206 = 54,927
+        json.extractingPath("$.bars[0].close").isEqualTo(48245.90)
+        json.extractingPath("$.bars[0].volume").isEqualTo(54927)
+        json.extractingPath("$.bars[1].close").isEqualTo(47244.57)    // 51,900 × 0.9103
+        json.extractingPath("$.bars[3].close").isEqualTo(186200.00)   // 마지막 이벤트 날 이후: 그대로
+        json.extractingPath("$.adjustments[*].ratio").isEqualTo(listOf(0.02, 0.9103))
+
+        // 원주가는 그대로, 기간 밖 이벤트는 adjustments에 안 나오지만 계수에는 들어간다
+        val raw = assertThat(mvc.get().uri("/api/stocks/005930/daily?from=2018-05-01&to=2018-05-31").exchange()).bodyJson()
+        raw.extractingPath("$.bars[0].close").isEqualTo(2650000)
+        raw.extractingPath("$.adjustments").isEqualTo(emptyList<Any>())
+        val early = assertThat(mvc.get().uri("/api/stocks/005930/daily?from=2018-05-01&to=2018-05-31&adjusted=true").exchange()).bodyJson()
+        early.extractingPath("$.bars[0].close").isEqualTo(48245.90)
+        early.extractingPath("$.adjustments[*].date").isEqualTo(listOf("2018-05-04"))
     }
 
     @Test

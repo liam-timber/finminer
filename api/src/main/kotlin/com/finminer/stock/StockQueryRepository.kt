@@ -82,10 +82,12 @@ class StockQueryRepository(private val jdbc: JdbcClient) {
         )
     }
 
-    data class DailyBarsResult(val from: java.time.LocalDate, val to: java.time.LocalDate, val bars: List<DailyBar>)
+    data class DailyBarsResult(
+        val stockId: Int, val from: java.time.LocalDate, val to: java.time.LocalDate, val bars: List<DailyBar>,
+    )
 
     /**
-     * 원주가 일봉, 날짜 오름차순 (#22). 종목이 없으면 null.
+     * 원주가 일봉, 날짜 오름차순 (#22). 종목이 없으면 null. 수정주가는 PriceAdjustment가 이 결과에 곱한다 (#20).
      * to가 없으면 그 종목의 최근 거래일, from이 없으면 to의 1년 전.
      * maxBars보다 많으면 maxBars + 1개를 돌려준다 (호출하는 쪽이 기간이 너무 긴지 판단).
      * 쿼리: 종목 1 + (to 없으면 최근 거래일 1) + 일봉 1.
@@ -98,7 +100,7 @@ class StockQueryRepository(private val jdbc: JdbcClient) {
             .param("id", stock.id).query(java.time.LocalDate::class.java).optional().orElse(null)
             ?: java.time.LocalDate.now()
         val start = from ?: end.minusYears(1)
-        if (start.isAfter(end)) return DailyBarsResult(start, end, emptyList())
+        if (start.isAfter(end)) return DailyBarsResult(stock.id, start, end, emptyList())
         val bars = jdbc.sql(
             """
             SELECT trade_date, open_price, high_price, low_price, close_price, volume
@@ -111,14 +113,14 @@ class StockQueryRepository(private val jdbc: JdbcClient) {
             .query { rs, _ ->
                 DailyBar(
                     time = rs.getObject("trade_date", java.time.LocalDate::class.java),
-                    open = rs.getObject("open_price") as Int?,
-                    high = rs.getObject("high_price") as Int?,
-                    low = rs.getObject("low_price") as Int?,
-                    close = rs.getInt("close_price"),
+                    open = (rs.getObject("open_price") as Int?)?.toBigDecimal(),
+                    high = (rs.getObject("high_price") as Int?)?.toBigDecimal(),
+                    low = (rs.getObject("low_price") as Int?)?.toBigDecimal(),
+                    close = rs.getInt("close_price").toBigDecimal(),
                     volume = rs.getObject("volume") as Long?,
                 )
             }.list()
-        return DailyBarsResult(start, end, bars)
+        return DailyBarsResult(stock.id, start, end, bars)
     }
 
     private fun bar(rs: ResultSet) = Bar(

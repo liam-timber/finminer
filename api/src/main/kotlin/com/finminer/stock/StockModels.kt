@@ -35,22 +35,37 @@ data class LatestPrice(
     val tradingValueMil: Long?,
 )
 
-/** Lightweight Charts에 바로 넣는 형식 (`time` = 거래일). 거래가 없던 날은 open·high·low가 null (#22) */
+/**
+ * Lightweight Charts에 바로 넣는 형식 (`time` = 거래일). 거래가 없던 날은 open·high·low가 null (#22).
+ * 원주가는 정수, 수정주가는 소수 둘째 자리 (#20).
+ */
 data class DailyBar(
     val time: LocalDate,
-    val open: Int?,
-    val high: Int?,
-    val low: Int?,
-    val close: Int,
+    val open: BigDecimal?,
+    val high: BigDecimal?,
+    val low: BigDecimal?,
+    val close: BigDecimal,
+    /** 수정주가면 수정 거래량 (원 거래량 ÷ 수정 계수) */
     val volume: Long?,
+)
+
+/** 수정주가 이벤트 (#20). 이 날보다 앞선 가격에 ratio를 곱했다. */
+data class AdjustmentEvent(
+    val date: LocalDate,
+    /** 예: 50:1 액면분할 = 0.02 */
+    val ratio: BigDecimal,
+    /** LS_RATE: LS 수정비율(정확), LS_ADJ_INFERRED: LS 수정주가에서 추정 */
+    val method: String,
 )
 
 data class DailyBarsResponse(
     val code: String,
-    /** false = 원주가. 분할·증자일에 가격이 끊긴다. 수정주가는 #20 이후 */
+    /** false = 원주가 (분할·증자일에 가격이 끊긴다), true = 수정주가 */
     val adjusted: Boolean,
     /** 날짜 오름차순 */
     val bars: List<DailyBar>,
+    /** adjusted=true일 때 기간 안의 수정 이벤트 (차트 표시용). 원주가면 빈 목록 */
+    val adjustments: List<AdjustmentEvent> = emptyList(),
 )
 
 data class StockDetail(
