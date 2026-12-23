@@ -28,13 +28,12 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
 | 영역 | 기술 | 위치 |
 |---|---|---|
 | API 서버 | Kotlin 2.3, Spring Boot 4.1, JPA, Flyway | `api/` |
-| 수집기 (예정) | Python 3.14 (uv) | `collector/` |
+| 수집기 | Python 3.14 (uv) | `collector/` |
 | 분석·백테스트 (예정) | Python 3.14 (uv) | `research/` |
 | 인프라 | Pulumi (Python, uv), state는 GCS | `infra/` |
 | DB | PostgreSQL 17 (Docker Compose) | `compose.yaml` |
 | 큐·캐시 | Redis 8.12 (Docker Compose) | `compose.yaml` |
-| 사용자 웹 (예정) | 미정 | `web/` |
-| 백오피스 (예정) | React + TS | **별도 저장소**. 관리 API는 이 저장소의 `api/`에 둔다 |
+| 사용자 웹 · 백오피스 (예정) | 프론트 모노레포 (백오피스는 React + TS) | **별도 비공개 저장소 `liam-timber/finminer-web`** (#100). 서비스·관리 API는 이 저장소의 `api/`에 둔다 |
 
 - 수집기는 Python으로 확정. Kotlin으로 옮기자고 다시 제안하지 않는다.
 - **Python 의존성은 uv로 관리한다.** 모듈마다 `pyproject.toml` + `uv.lock`(커밋) + `.python-version`. `requirements.txt`와 `pip install`은 쓰지 않는다. 추가 `uv add`, 설치 `uv sync`, 실행 `uv run`. 가상환경은 `.venv/`(git 제외).
@@ -46,6 +45,7 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
 - 컨테이너 안의 DB·Redis 접속 주소(`postgres:5432`, `redis:6379`)만 compose `environment`에서 덮어쓴다 (compose 네트워크 배선이라 .env 규칙의 예외. 127.0.0.1 바인딩처럼).
 - 수집기 로그는 서버에서 JSON 한 줄씩 (`LOG_FORMAT=json`). 집계할 값은 `extra={"event": ...}`로 남기고 키는 `log.EXTRA_FIELDS`에 등록한다 (나중에 Loki·Grafana).
 - Kafka는 VI·실시간 수집(#15, #24) 때 도입한다. 그 전에는 Redis 작업 큐로 충분하다.
+- 프론트엔드 코드는 이 저장소에 두지 않는다 (`finminer-web`). 프론트와의 계약은 `api/`의 OpenAPI 명세 (springdoc, 첫 API #21·#22와 함께 도입). 응답을 바꾸면 명세가 바뀌고 프론트 클라이언트가 다시 생성된다. 프론트 이슈는 `finminer-web`에 만든다.
 - 모바일 앱은 만들지 않는다.
 - `compose.yaml`과 `.env`는 저장소 루트에 두고 모든 모듈이 함께 쓴다. `api/`는 `../.env`, `../compose.yaml`을 참조한다.
 
