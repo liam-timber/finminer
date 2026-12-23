@@ -55,6 +55,9 @@ class StockQueryRepository(private val jdbc: JdbcClient) {
         )
     }.optional().orElse(null)
 
+    /** 종목코드 → stock.id (상세와 같은 규칙: 상장 중 우선). 다른 조회(수급 등)가 쓴다. */
+    fun findStockId(code: String): Int? = findStock(code)?.id
+
     /** 종목코드로 상세. 쿼리 2번 (종목 1, 최근 일봉 2개). */
     fun findDetail(code: String): StockDetail? {
         val stock = findStock(code) ?: return null
