@@ -23,7 +23,7 @@ log = logging.getLogger("finminer_collector")
 BACKFILL_TARGETS: dict[str, tuple[str, str]] = {
     "ls.investor_flow": ("stock_codes", "2004-01-02"),   # t1717: 그 전은 전부 0 (실측)
     "ls.daily_price": ("stock_codes", "1985-01-04"),     # t8410: 일봉 시작일 (실측). 이 날부터면 상장일도 채움
-    "ls.price_adjustment": ("stock_codes", "1985-01-04"),  # t8410 sujung=Y. 이 날부터면 종목 이벤트를 다시 만듦 (#20)
+    "ls.price_adjustment": ("stock_codes", "1985-01-04"),  # t1305 기준가 → 수정 계수 (#20). 일봉 백필 뒤에
 }
 
 

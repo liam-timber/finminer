@@ -215,7 +215,7 @@ Table daily_price {
   high_price     int
   low_price      int
   close_price    int         [not null]
-  base_price     int         [note: '기준가. 권리락·분할 등이 반영된 전일 기준 가격 → 수정 계수 검증용']
+  base_price     int         [note: '기준가 = LS t1305 종가 - 전일대비 (#20). 평소 = 전일 종가, 다르면 수정 이벤트 → price_adjustment_event']
   volume         bigint      [note: '거래량(주)']
   trading_value      bigint  [note: '거래대금(원). 원 단위가 정확한 출처(공공데이터)일 때만']
   trading_value_mil  bigint  [note: '거래대금(백만 원). LS t8410 value 원본 단위 그대로']
@@ -489,8 +489,8 @@ Table disclosure {
 }
 
 Enum price_adjustment_method {
-  LS_RATE         [note: 'LS t8410 원주가 행의 rate(수정비율) → ratio = 1 + rate/100. 정확한 값']
-  LS_ADJ_INFERRED [note: 'rate 표시 없이 LS 수정주가(sujung=Y)에만 반영된 이벤트. 수정/원 비율이 뛰는 날을 찾아 추정']
+  BASE_PRICE [note: 'ratio = 이벤트일 기준가 / 전일 종가 (거래소 수정 계수 정의, 정확). 기준가는 daily_price.base_price (V5)']
+  LS_RATE    [note: '기준가가 없는 날만: LS t8410 rate(수정비율) → 1 + rate/100. rate가 소수 둘째 자리(%) 반올림이라 오차 있음']
 }
 
 Table price_adjustment_event {
@@ -498,7 +498,7 @@ Table price_adjustment_event {
   stock_id     int                     [not null, ref: > stock.id]
   event_date   date                    [not null, note: '가격이 끊기는 날. 이 날보다 앞선 가격에 ratio를 곱한다']
   ratio        numeric(20,10)          [not null, note: '이전 가격에 곱할 값 (50:1 분할 = 0.02). > 0']
-  ratio_error  numeric(20,10)          [not null, default: 0, note: '추정 오차(상대값). LS_RATE = 0. 더 정확한 추정만 덮어쓴다']
+  ratio_error  numeric(20,10)          [not null, default: 0, note: '비율 오차(상대값). BASE_PRICE = 0, LS_RATE = rate 반올림 ±0.005%p']
   method       price_adjustment_method [not null]
   ls_jongchk   bigint                  [note: '그날 daily_price.ls_jongchk (근거)']
   ls_rate      numeric(8,2)            [note: '그날 daily_price.ls_rate (근거)']
@@ -512,9 +512,10 @@ Table price_adjustment_event {
 
   Note: '''
   수정주가 계수 (#20). 수정주가 = 원주가 × (그 날보다 뒤에 있는 이벤트 ratio의 곱). API가 읽을 때 계산한다 (저장하지 않음).
-  - LS 수정주가(sujung=Y)를 그대로 저장하지 않는 이유: 정수 반올림(오래된 저가 구간 오차)이고,
-    새 이벤트가 생기면 과거 전체가 다시 매겨져 날마다 받은 값끼리 기준이 달라진다.
-  - LS 원주가에 rate 표시가 없는 이벤트가 있다 (예: 035720 2000-02-03 ×2.0, 2017-07-10 ×0.996) → LS_ADJ_INFERRED로 보충.
+  - 기준가(t1305 종가 - 전일대비)가 전일 종가와 다른 날이 이벤트. rate 표시가 없는 이벤트(035720 2000-02-03 등)도 잡힌다.
+  - LS 수정주가(sujung=Y)는 쓰지 않는다: 정수 반올림이고, 새 이벤트가 생기면 과거 전체가 다시 매겨진다.
+  - LS rate만 쓰면 반올림 오차가 이벤트마다 쌓인다 (V4 시험: 000040 이벤트 247개, LS 수정 종가와 상대 0.07%) → V5에서 기준가로.
+  - 수집기가 받은 구간 안의 종목 이벤트를 지우고 다시 만든다 (기준가 → 이벤트는 언제든 다시 계산 가능).
   - 현금배당은 반영하지 않는다 (LS 수정주가도 반영 안 함, 확인 필요). 총수익 지수는 배당(#18) 뒤 daily_price_adjusted에서.
   - 수정주가는 오늘 기준이라 과거 시점에는 몰랐던 이벤트가 들어 있다. 가격 수준(예: 1,000원 미만) 조건 백테스트는 원주가로.
   '''

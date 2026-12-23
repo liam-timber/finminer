@@ -209,7 +209,7 @@ class StockApiTests {
         )
         jdbc.update(
             """INSERT INTO price_adjustment_event (stock_id, event_date, ratio, method, source)
-               VALUES (?, '2018-05-04', 0.02, 'LS_RATE', 'LS'), (?, '2026-12-22', 0.9103, 'LS_ADJ_INFERRED', 'LS')""",
+               VALUES (?, '2018-05-04', 0.02, 'BASE_PRICE', 'LS'), (?, '2026-12-22', 0.9103, 'BASE_PRICE', 'LS')""",
             id, id,
         )
         val result = mvc.get().uri("/api/stocks/005930/daily?from=2018-05-01&to=2026-12-31&adjusted=true").exchange()
