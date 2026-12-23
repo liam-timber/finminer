@@ -8,6 +8,7 @@ import jakarta.validation.constraints.Min
 import jakarta.validation.constraints.NotBlank
 import jakarta.validation.constraints.Pattern
 import jakarta.validation.constraints.Size
+import org.springframework.format.annotation.DateTimeFormat
 import org.springframework.http.HttpStatus
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
+import java.time.LocalDate
 
 /** 종목 검색·상세 (#21). 사용자 웹(finminer-web)이 쓴다. 계약은 OpenAPI 명세(/v3/api-docs). */
 @Tag(name = "종목")
@@ -46,8 +48,44 @@ class StockController(
     ): StockDetail = queries.findDetail(code.uppercase())
         ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "종목을 찾을 수 없습니다: $code")
 
+    @Operation(
+        summary = "일봉",
+        description = "원주가 일봉, 날짜 오름차순. Lightweight Charts에 바로 넣는 형식. " +
+            "기본은 최근 거래일까지 1년. 최대 $MAX_BARS 개 (1985년부터 전체도 들어감). " +
+            "원주가라 분할·증자일에 가격이 끊긴다 (수정주가는 #20 이후 adjusted=true).",
+    )
+    @GetMapping("/{code}/daily")
+    fun daily(
+        @Parameter(description = "종목코드 (6자리)", example = "005930")
+        @PathVariable @Pattern(regexp = CODE_PATTERN) code: String,
+        @Parameter(description = "시작일 (기본: 끝 날짜 1년 전)", example = "2025-12-22")
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) from: LocalDate?,
+        @Parameter(description = "끝 날짜 (기본: 최근 거래일)", example = "2026-12-22")
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) to: LocalDate?,
+        @Parameter(description = "수정주가 여부. 지금은 false(원주가)만 지원")
+        @RequestParam(defaultValue = "false") adjusted: Boolean,
+    ): DailyBarsResponse {
+        val stockCode = code.uppercase()
+        if (adjusted) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "수정주가는 아직 제공하지 않습니다 (#20). adjusted=false로 요청하세요")
+        }
+        val result = queries.findDailyBars(stockCode, from, to, MAX_BARS)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "종목을 찾을 수 없습니다: $code")
+        if (result.from.isAfter(result.to)) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "from(${result.from})이 to(${result.to})보다 늦습니다")
+        }
+        val bars = result.bars
+        if (bars.size > MAX_BARS) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "기간이 너무 깁니다. 한 번에 최대 $MAX_BARS 개까지 (기간을 나눠 요청하세요)")
+        }
+        return DailyBarsResponse(code = stockCode, adjusted = false, bars = bars)
+    }
+
     companion object {
         /** 단축코드: 숫자 6자리, 최근 상장 종목은 영문이 섞임 (예: 0001A0) */
         const val CODE_PATTERN = "^[0-9A-Za-z]{6}$"
+
+        /** 일봉 최대 개수. LS 일봉은 1985-01-04부터라 한 종목 전체가 약 11,000개 */
+        const val MAX_BARS = 15_000
     }
 }

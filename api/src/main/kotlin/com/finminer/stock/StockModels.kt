@@ -35,6 +35,24 @@ data class LatestPrice(
     val tradingValueMil: Long?,
 )
 
+/** Lightweight Charts에 바로 넣는 형식 (`time` = 거래일). 거래가 없던 날은 open·high·low가 null (#22) */
+data class DailyBar(
+    val time: LocalDate,
+    val open: Int?,
+    val high: Int?,
+    val low: Int?,
+    val close: Int,
+    val volume: Long?,
+)
+
+data class DailyBarsResponse(
+    val code: String,
+    /** false = 원주가. 분할·증자일에 가격이 끊긴다. 수정주가는 #20 이후 */
+    val adjusted: Boolean,
+    /** 날짜 오름차순 */
+    val bars: List<DailyBar>,
+)
+
 data class StockDetail(
     val code: String,
     val isin: String,

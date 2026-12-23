@@ -26,6 +26,7 @@ class StockApiTests {
     @Autowired lateinit var mvc: MockMvcTester
     @Autowired lateinit var jdbc: JdbcTemplate
     @Autowired lateinit var index: StockSearchIndex
+    @Autowired lateinit var env: org.springframework.core.env.Environment
 
     @BeforeEach
     fun seed() {
@@ -143,6 +144,79 @@ class StockApiTests {
         assertThat(mvc.get().uri("/api/stocks/12345")).hasStatus(HttpStatus.BAD_REQUEST)
     }
 
+    // ── 일봉 (#22) ────────────────────────────────────
+
+    private fun bars(uri: String): List<Map<String, Any?>> {
+        val result = mvc.get().uri(uri).exchange()
+        assertThat(result).hasStatusOk()
+        @Suppress("UNCHECKED_CAST")
+        return assertThat(result).bodyJson().extractingPath("$.bars").actual() as List<Map<String, Any?>>
+    }
+
+    private fun insertBars(code: String, days: List<LocalDate>, noTradeDay: LocalDate? = null) {
+        val id = jdbc.queryForObject("SELECT id FROM stock WHERE stock_code = ? AND delisted_date IS NULL", Int::class.java, code)!!
+        jdbc.batchUpdate(
+            """INSERT INTO daily_price (stock_id, trade_date, open_price, high_price, low_price, close_price, volume, source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'LS') ON CONFLICT DO NOTHING""",
+            days.map { d ->
+                val halted = d == noTradeDay
+                arrayOf<Any?>(id, d, if (halted) null else 100, if (halted) null else 110, if (halted) null else 90, 105, if (halted) 0L else 1000L)
+            },
+        )
+    }
+
+    @Test
+    fun `일봉 기본은 최근 거래일까지 1년, 오름차순, 차트 형식`() {
+        // seed: 2026-12-19, 12-22. 1년 넘은 날(2025-12-01)은 기본 기간에서 빠진다
+        insertBars("005930", listOf(LocalDate.of(2025, 12, 1), LocalDate.of(2026, 1, 5)))
+        val result = mvc.get().uri("/api/stocks/005930/daily").exchange()
+        assertThat(result).hasStatusOk()
+        val json = assertThat(result).bodyJson()
+        json.extractingPath("$.code").isEqualTo("005930")
+        json.extractingPath("$.adjusted").isEqualTo(false)
+        json.extractingPath("$.bars[*].time").isEqualTo(listOf("2026-01-05", "2026-12-19", "2026-12-22"))
+        json.extractingPath("$.bars[2].close").isEqualTo(186200)
+        json.extractingPath("$.bars[2].open").isEqualTo(180500)
+    }
+
+    @Test
+    fun `기간 지정과 거래 없는 날`() {
+        val halted = LocalDate.of(2026, 1, 6)
+        insertBars("005930", listOf(LocalDate.of(2026, 1, 5), halted), noTradeDay = halted)
+        val got = bars("/api/stocks/005930/daily?from=2026-01-01&to=2026-01-31")
+        assertThat(got.map { it["time"] }).containsExactly("2026-01-05", "2026-01-06")
+        assertThat(got[1]["open"]).isNull()      // 거래정지: 시·고·저 없음, 종가만
+        assertThat(got[1]["close"]).isEqualTo(105)
+        assertThat(got[1]["volume"]).isEqualTo(0)
+    }
+
+    @Test
+    fun `일봉 오류 - 없는 종목 404, 거꾸로 된 기간·수정주가 400`() {
+        assertThat(mvc.get().uri("/api/stocks/999999/daily")).hasStatus(HttpStatus.NOT_FOUND)
+        assertThat(mvc.get().uri("/api/stocks/005930/daily?from=2026-12-22&to=2026-01-01")).hasStatus(HttpStatus.BAD_REQUEST)
+        assertThat(mvc.get().uri("/api/stocks/005930/daily?adjusted=true")).hasStatus(HttpStatus.BAD_REQUEST)
+        assertThat(mvc.get().uri("/api/stocks/005930/daily?from=2026-13-01")).hasStatus(HttpStatus.BAD_REQUEST)
+    }
+
+    @Test
+    fun `최대 개수를 넘는 기간은 400`() {
+        val start = LocalDate.of(1980, 1, 1)
+        insertBars("006400", (0 until StockController.MAX_BARS + 1).map { start.plusDays(it.toLong()) })
+        assertThat(mvc.get().uri("/api/stocks/006400/daily?from=1980-01-01&to=2030-12-31")).hasStatus(HttpStatus.BAD_REQUEST)
+        assertThat(bars("/api/stocks/006400/daily?from=1980-01-01&to=2010-12-31")).hasSizeLessThanOrEqualTo(StockController.MAX_BARS)
+    }
+
+    @Test
+    fun `큰 응답은 gzip으로 압축`() {
+        val start = LocalDate.of(2000, 1, 1)
+        insertBars("009150", (0 until 500).map { start.plusDays(it.toLong()) })
+        val result = mvc.get().uri("/api/stocks/009150/daily?from=2000-01-01&to=2001-12-31")
+            .header(HttpHeaders.ACCEPT_ENCODING, "gzip").exchange()
+        assertThat(result).hasStatusOk()
+        // MockMvc는 서블릿 컨테이너 압축을 거치지 않아 설정 값만 확인한다 (실제 압축은 bootRun에서 확인)
+        assertThat(env.getProperty("server.compression.enabled")).isEqualTo("true")
+    }
+
     // ── CORS·OpenAPI (#100) ───────────────────────────
 
     @Test
@@ -164,7 +238,8 @@ class StockApiTests {
         val result = mvc.get().uri("/v3/api-docs").exchange()
         assertThat(result).hasStatusOk()
         val body = result.response.contentAsString
-        assertThat(body).contains("/api/stocks/search", "/api/stocks/{code}", "StockSearchResponse", "StockDetail")
+        assertThat(body).contains("/api/stocks/search", "/api/stocks/{code}", "/api/stocks/{code}/daily",
+            "StockSearchResponse", "StockDetail", "DailyBarsResponse")
         assertThat(body).doesNotContain("/actuator")
     }
 }

@@ -34,30 +34,30 @@ class StockQueryRepository(private val jdbc: JdbcClient) {
         val tradingValueMil: Long?,
     )
 
-    /**
-     * 종목코드로 상세. 코드가 재사용됐으면 상장 중인 종목, 없으면 가장 최근에 폐지된 종목.
-     * 쿼리 2번 (종목 1, 최근 일봉 2개).
-     */
+    /** 종목코드 → 종목 1개. 코드가 재사용됐으면 상장 중인 종목, 없으면 가장 최근에 폐지된 종목. */
+    private fun findStock(code: String): StockRow? = jdbc.sql(
+        """
+        SELECT id, stock_code, isin, name, market, stock_type, listed_date, delisted_date
+        FROM stock WHERE stock_code = :code
+        ORDER BY (delisted_date IS NULL) DESC, delisted_date DESC NULLS FIRST, id DESC
+        LIMIT 1
+        """.trimIndent(),
+    ).param("code", code).query { rs, _ ->
+        StockRow(
+            id = rs.getInt("id"),
+            code = rs.getString("stock_code"),
+            isin = rs.getString("isin"),
+            name = rs.getString("name"),
+            market = Market.valueOf(rs.getString("market")),
+            stockType = StockType.valueOf(rs.getString("stock_type")),
+            listedDate = rs.getObject("listed_date", java.time.LocalDate::class.java),
+            delistedDate = rs.getObject("delisted_date", java.time.LocalDate::class.java),
+        )
+    }.optional().orElse(null)
+
+    /** 종목코드로 상세. 쿼리 2번 (종목 1, 최근 일봉 2개). */
     fun findDetail(code: String): StockDetail? {
-        val stock = jdbc.sql(
-            """
-            SELECT id, stock_code, isin, name, market, stock_type, listed_date, delisted_date
-            FROM stock WHERE stock_code = :code
-            ORDER BY (delisted_date IS NULL) DESC, delisted_date DESC NULLS FIRST, id DESC
-            LIMIT 1
-            """.trimIndent(),
-        ).param("code", code).query { rs, _ ->
-            StockRow(
-                id = rs.getInt("id"),
-                code = rs.getString("stock_code"),
-                isin = rs.getString("isin"),
-                name = rs.getString("name"),
-                market = Market.valueOf(rs.getString("market")),
-                stockType = StockType.valueOf(rs.getString("stock_type")),
-                listedDate = rs.getObject("listed_date", java.time.LocalDate::class.java),
-                delistedDate = rs.getObject("delisted_date", java.time.LocalDate::class.java),
-            )
-        }.optional().orElse(null) ?: return null
+        val stock = findStock(code) ?: return null
 
         val bars = jdbc.sql(
             """
@@ -77,6 +77,45 @@ class StockQueryRepository(private val jdbc: JdbcClient) {
             delistedDate = stock.delistedDate,
             latest = bars.firstOrNull()?.let { latest -> latestPrice(latest, bars.getOrNull(1)) },
         )
+    }
+
+    data class DailyBarsResult(val from: java.time.LocalDate, val to: java.time.LocalDate, val bars: List<DailyBar>)
+
+    /**
+     * 원주가 일봉, 날짜 오름차순 (#22). 종목이 없으면 null.
+     * to가 없으면 그 종목의 최근 거래일, from이 없으면 to의 1년 전.
+     * maxBars보다 많으면 maxBars + 1개를 돌려준다 (호출하는 쪽이 기간이 너무 긴지 판단).
+     * 쿼리: 종목 1 + (to 없으면 최근 거래일 1) + 일봉 1.
+     */
+    fun findDailyBars(
+        code: String, from: java.time.LocalDate?, to: java.time.LocalDate?, maxBars: Int,
+    ): DailyBarsResult? {
+        val stock = findStock(code) ?: return null
+        val end = to ?: jdbc.sql("SELECT max(trade_date) FROM daily_price WHERE stock_id = :id")
+            .param("id", stock.id).query(java.time.LocalDate::class.java).optional().orElse(null)
+            ?: java.time.LocalDate.now()
+        val start = from ?: end.minusYears(1)
+        if (start.isAfter(end)) return DailyBarsResult(start, end, emptyList())
+        val bars = jdbc.sql(
+            """
+            SELECT trade_date, open_price, high_price, low_price, close_price, volume
+            FROM daily_price
+            WHERE stock_id = :id AND trade_date BETWEEN :from AND :to
+            ORDER BY trade_date
+            LIMIT :limit
+            """.trimIndent(),
+        ).param("id", stock.id).param("from", start).param("to", end).param("limit", maxBars + 1)
+            .query { rs, _ ->
+                DailyBar(
+                    time = rs.getObject("trade_date", java.time.LocalDate::class.java),
+                    open = rs.getObject("open_price") as Int?,
+                    high = rs.getObject("high_price") as Int?,
+                    low = rs.getObject("low_price") as Int?,
+                    close = rs.getInt("close_price"),
+                    volume = rs.getObject("volume") as Long?,
+                )
+            }.list()
+        return DailyBarsResult(start, end, bars)
     }
 
     private fun bar(rs: ResultSet) = Bar(
