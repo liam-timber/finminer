@@ -216,6 +216,36 @@ gcp.compute.DiskResourcePolicyAttachment(
     opts=protect,
 )
 
+# ───────────────────────── VM 자동 시작·종료 (#97) ─────────────────────────
+
+# 수집은 거래일 낮·저녁에만 한다 (07:30 종목 마스터, 18:30 일봉·수급, 20:30 백업, 21:00 실패 재수집).
+# 평일 06:00에 켜고 매일 21:30에 끈다 → 24시간 대비 약 46% 가동. 주말에 손으로 켜도 그날 밤 꺼진다.
+# 긴 백필을 돌릴 때는 아래 연결을 잠시 빼거나 종료 시각을 미룬다 (docs/deploy.md).
+vm_schedule = gcp.compute.ResourcePolicy(
+    "finminer-dev-schedule",
+    name="finminer-dev-schedule",
+    region=region,
+    description="finminer-dev: 평일 06:00 시작, 매일 21:30 종료 (KST)",
+    instance_schedule_policy={
+        "vm_start_schedule": {"schedule": "0 6 * * 1-5"},
+        "vm_stop_schedule": {"schedule": "30 21 * * *"},
+        "time_zone": "Asia/Seoul",
+    },
+    opts=protect,
+)
+
+# 일정은 Compute Engine 서비스 에이전트가 실행한다. 이 VM 하나에만 시작·종료 권한을 준다 (프로젝트 전체 X)
+project_number = gcp.organizations.get_project(project_id=project).number
+vm_schedule_agent_iam = gcp.compute.InstanceIAMMember(
+    "finminer-dev-schedule-agent",
+    project=project,
+    zone=zone,
+    instance_name="finminer-dev",
+    role="roles/compute.instanceAdmin.v1",
+    member=f"serviceAccount:service-{project_number}@compute-system.iam.gserviceaccount.com",
+    opts=protect,
+)
+
 vm = gcp.compute.Instance(
     "finminer-dev",
     name="finminer-dev",
@@ -256,8 +286,10 @@ vm = gcp.compute.Instance(
     key_revocation_action_type="NONE",
     deletion_protection=True,
     deletion_policy="DELETE",
+    # 평일 06:00 시작, 매일 21:30 종료 (#97)
+    resource_policies=vm_schedule.self_link,
     # 부팅 이미지 변경은 VM 교체를 일으키므로 무시
-    opts=protected(ignore_changes=["bootDisk.initializeParams.image"]),
+    opts=protected(ignore_changes=["bootDisk.initializeParams.image"], depends_on=[vm_schedule_agent_iam]),
 )
 
 # ───────────────────────── 백업 버킷 ─────────────────────────

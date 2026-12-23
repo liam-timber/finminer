@@ -51,7 +51,7 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    - 예상: 수급 약 19시간, 일봉 약 10시간이 겹쳐서 돈다. 한 종목이 실패해도 다른 종목은 계속된다
    - 일봉 백필이 끝나면 1985년 이후 상장 종목의 `listed_date`(첫 거래일)가 채워진다
 
-5. **cron 등록**: `crontab -e`에 [`deploy/crontab.example`](../deploy/crontab.example)의 줄을 붙여 넣는다 (기존 백업 줄은 유지)
+5. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
 ## 진행 확인
 
@@ -62,17 +62,28 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
 `scripts/deploy.sh` 한 번. pull로 `deploy.sh` 자신이 바뀌면 새 버전으로 다시 실행한다 (예전 스크립트 + 새 compose 조합 방지). `logs` 아래에 지금 계정이 쓸 수 없는 폴더가 있으면 고치는 명령을 알려 주고 멈춘다.
 **백필 같은 긴 작업 중에는 배포하지 않는다** (워커가 재시작되고 처리 중이던 작업은 처음부터 다시 한다). 워커는 SIGTERM을 받으면 지금 작업까지 하고 멈춘다 (최대 60초). 그 안에 못 끝낸 작업은 다시 뜬 워커가 회수해 처음부터 다시 한다 (저장은 멱등).
 
-## 매일 일정 (KST, cron)
+## 매일 일정 (KST)
+
+VM은 **평일 06:00에 켜지고 매일 21:30에 꺼진다** (GCP 인스턴스 일정 `finminer-dev-schedule`, `infra/`, #97). 24시간 대비 약 46% 가동.
+cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시간에만 작업을 둔다. 등록은 `crontab deploy/crontab.example` (crontab 전체를 이 파일로 바꿈).
 
 | 시각 | 작업 | 비고 |
 |---|---|---|
+| 평일 06:00 | VM 시작 (GCP) | 컨테이너는 `restart: unless-stopped`로 자동 기동 |
+| 평일 06:30 | 로그 정리 | 90일 지난 `logs/collector` 파일 삭제 |
 | 평일 07:30 | `ls.stock_master` | 장 전. 신규 상장·종목명·시장 변경, 폐지(추정) |
-| 평일 18:30 | `ls.daily_price`, `ls.investor_flow` **최근 14일** (`lookback_days`) | 장 마감 후, 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
-| 21:00, 00:00, 03:00, 06:00 | `collector.retry_failures` | 미해결 실패 재수집 |
-| 03:30 | DB 백업 (기존) | `pg_dump` → GCS |
+| 평일 18:30 | `ls.daily_price`, `ls.investor_flow` **최근 14일** (`lookback_days`) | 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
+| 평일 20:30 | DB 백업 | `pg_dump` → GCS. 수집 뒤, 종료 전 |
+| 평일 21:00 | `collector.retry_failures` | 미해결 실패 재수집 |
+| 매일 21:30 | VM 종료 (GCP) | 워커는 하던 작업까지 하고 멈춤. 남은 작업은 큐에 남아 다음 날 이어서 |
+| 매일 04:00 | 데이터 디스크 스냅샷 (GCP) | VM 밖에서 찍혀 꺼져 있어도 됨 |
 
-cron은 작업을 넣기만 한다. 서버가 꺼져 있던 시각의 작업은 건너뛰지만, 다음 날 수집이 최근 14일을 받으므로 2주 안의 공백은 자동으로 메워진다. 더 길게 꺼져 있었으면 손으로 넣는다:
+**꺼져 있을 때 접속**: Mac에서 `gcloud compute instances start finminer-dev --zone asia-northeast3-c`. 그날 21:30에 다시 꺼진다.
+
+**며칠 꺼져 있었으면**: 다음 수집이 최근 14일을 받으므로 2주 안의 공백은 자동으로 메워진다. 더 길면 손으로:
 `scripts/enqueue.sh ls.investor_flow --target-date today --params '{"lookback_days": 60}'`
+
+**긴 백필을 돌릴 때**: 21:30에 끊기지 않게 일정을 잠시 뺀다. `infra/__main__.py`에서 VM의 `resource_policies` 줄을 주석 처리하고 `pulumi up` → 백필 → 다시 되돌리고 `pulumi up`. 끊겨도 작업은 잃지 않지만(큐에 남음) 처리 중이던 종목은 처음부터 다시 한다.
 
 ## 로그
 
