@@ -57,8 +57,8 @@ XADD job:collect  {"job": "{\"type\": \"...\", \"params\": {...}, \"target_date\
 | 작업 종류 | 하는 일 | params |
 |---|---|---|
 | `ls.stock_master` | LS t9945 현재 상장 종목 반영: 신규·종목명·시장 변경(이력)·폐지(추정). ETF·ETN·X클래스 제외 | 없음 (target_date 없으면 오늘) |
-| `ls.investor_flow` | LS t1717 투자자별 일별 순매수 (KRX, 투자자 15종, 가로형 1행/일) | `stock_codes`(없으면 그날 상장 중 전 종목), `from`, `to` (없으면 target_date 하루) |
-| `ls.daily_price` | LS t8410 원주가 일봉 (KRX, sujung=N). 1985-01-04부터 받으면 첫 거래일로 `listed_date`를 채움 | `stock_codes`, `from`, `to` (없으면 target_date 하루) |
+| `ls.investor_flow` | LS t1717 투자자별 일별 순매수 (KRX, 투자자 15종, 가로형 1행/일) | `stock_codes`(없으면 그날 상장 중 전 종목), `from`, `to` 또는 `lookback_days` (없으면 target_date 하루) |
+| `ls.daily_price` | LS t8410 원주가 일봉 (KRX, sujung=N). 1985-01-04부터 받으면 첫 거래일로 `listed_date`를 채움 | `stock_codes`, `from`, `to` 또는 `lookback_days` (없으면 target_date 하루) |
 | `collector.retry_failures` | 미해결 실패를 원래 조건으로 다시 넣음. 종목 단위 실패는 실패한 종목만, 작업 전체 실패는 작업 전체. 성공하면 해결, 또 실패하면 `retry_count` 증가 | `job_names`, `max_retry_count`(기본 5), `limit` |
 
 ```bash

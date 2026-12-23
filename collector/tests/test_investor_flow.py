@@ -245,3 +245,18 @@ def test_consistent_days_log_nothing(caplog):
     with caplog.at_level(logging.INFO, logger="finminer_collector.investor_flow"):
         assert log_sum_mismatches("005930", parse_out_block([out_row(date(2026, 12, 21))])) == {}
     assert not [r for r in caplog.records if getattr(r, "event", None) == "sum_mismatch"]
+
+
+def test_daily_job_with_lookback_requests_recent_days(pool, clean_tables, redis_client, ls_settings, monkeypatch):
+    """매일 수집: target_date + lookback_days=14 → 종목당 호출 1번에 최근 2주를 받는다 (#95)."""
+    fake = FakeT1717()
+    monkeypatch.setattr(investor_flow, "client_factory", lambda ctx: make_client(redis_client, ls_settings, fake))
+    job = Job(type="ls.investor_flow", params={"lookback_days": 14}, target_date="2026-12-23")
+    with pool.connection() as conn:
+        insert_stock(conn, "005930")
+        ctx = JobContext(conn, start_run(conn, job.type, job.target_date_value, job.params), job, redis_client, ls_settings)
+        investor_flow.handle(ctx, job.params)
+        days = conn.execute("SELECT count(*) FROM daily_investor_flow").fetchone()[0]
+    assert len(fake.in_blocks) == 1
+    assert (fake.in_blocks[0]["fromdt"], fake.in_blocks[0]["todt"]) == ("20261209", "20261223")
+    assert days == 11   # 2026-12-09 ~ 12-23 평일
