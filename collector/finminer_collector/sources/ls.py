@@ -5,7 +5,8 @@
 - 허용 TR: (경로, tr_cd) 쌍으로 등록한 조회 TR만 호출한다. 주문·정정·취소 경로는 요청 자체를 막는다 (#39).
 - 호출 제한: TR마다 한도가 달라 rate:LS:<tr_cd>로 따로 센다. 한도는 LS TR 명세의 transactionPerSec 기준.
 - 연속 조회: 응답 헤더 tr_cont=Y면 tr_cont_key로 다음 페이지를 받는다.
-- 일시 오류 재시도: 타임아웃·연결 끊김, HTTP 429·5xx, 깨진 응답, 호출 한도 초과 응답은 지수 백오프(+지터)로
+- 일시 오류 재시도: 타임아웃·연결 끊김, HTTP 3xx(점검·과부하 페이지로 돌려보냄, 예: 302 → /503.html)·429·5xx,
+  깨진 응답, 호출 한도 초과 응답은 지수 백오프(+지터)로
   같은 요청을 다시 보낸다 (최대 RETRY_MAX_ATTEMPTS번). 재시도할 때도 호출 제한 버킷을 다시 거친다.
 - 그 밖의 rsp_cd 오류(잘못된 요청 등)는 다시 보내도 같으므로 바로 LsApiError. 호출한 작업이 실패로 기록한다.
 
@@ -38,10 +39,11 @@ TOKEN_PATH = "/oauth2/token"
 TOKEN_REFRESH_MARGIN_SEC = 300
 SUCCESS_CODE = "00000"
 
-# 일시 오류 재시도. 1, 2, 4, 8초(각각 50~100% 지터)를 기다리며 최대 5번 보낸다
-RETRY_MAX_ATTEMPTS = 5
-RETRY_BASE_SEC = 1.0
-RETRY_MAX_SEC = 30.0
+# 일시 오류 재시도. 2, 4, 8, 16, 32초(각각 50~100% 지터)를 기다리며 최대 6번 보낸다 (최대 약 1분 버팀).
+# 서버 백필에서 LS가 HTTP 500을 15초 넘게 이어 준 적이 있어 늘렸다 (#95)
+RETRY_MAX_ATTEMPTS = 6
+RETRY_BASE_SEC = 2.0
+RETRY_MAX_SEC = 60.0
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 # 호출 한도 초과 응답. LS 명세에 코드가 없어 메시지로 판단한다 (실제 rsp_cd는 로그로 확인 필요)
 RATE_LIMITED_MSG = re.compile(r"초당|전송\s*건수|요청\s*건수|TPS", re.IGNORECASE)
@@ -216,6 +218,9 @@ class LsClient:
             raise _TokenExpired()
         if response.status_code in RETRYABLE_STATUS:
             raise LsRetryableError(f"HTTP {response.status_code}")
+        if 300 <= response.status_code < 400:
+            # 조회 API는 리다이렉트할 일이 없다. LS는 점검·과부하 때 안내 페이지로 돌려보낸다 (실측 302 → /503.html)
+            raise LsRetryableError(f"HTTP {response.status_code} → {response.headers.get('location', '')}")
         response.raise_for_status()  # 그 밖의 4xx는 다시 보내도 같다
 
         try:

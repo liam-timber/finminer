@@ -166,9 +166,9 @@ def test_transient_errors_are_retried_with_backoff(redis_client, ls_settings):
     response = _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
     assert response.body["rsp_cd"] == "00000"
     assert flaky.tr_requests == 5
-    # 1, 2, 4, 8초 × 지터(50~100%)
+    # 2, 4, 8, 16초 × 지터(50~100%)
     assert len(sleeps) == 4
-    for slept, base in zip(sleeps, [1, 2, 4, 8]):
+    for slept, base in zip(sleeps, [2, 4, 8, 16]):
         assert base * 0.5 <= slept <= base
 
 
@@ -203,3 +203,20 @@ def test_other_4xx_is_not_retried(redis_client, ls_settings):
     with pytest.raises(httpx.HTTPStatusError):
         _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
     assert flaky.tr_requests == 1 and sleeps == []
+
+
+def test_maintenance_redirect_is_retried(redis_client, ls_settings):
+    """실측: LS가 점검·과부하 때 302 → /503.html을 준다 (003240·005750 t1717). 일시 오류로 다시 보낸다 (#95)."""
+    class Redirecting(FlakyLs):
+        def handler(self, request):
+            if request.url.path != "/oauth2/token" and self.failures:
+                self.tr_requests += 1
+                self.failures.pop(0)
+                return httpx.Response(302, headers={"location": "/503.html"})
+            return super().handler(request)
+
+    flaky = Redirecting([302, 302])
+    sleeps: list[float] = []
+    response = _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
+    assert response.body["rsp_cd"] == "00000"
+    assert flaky.tr_requests == 3 and len(sleeps) == 2

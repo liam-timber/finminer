@@ -53,21 +53,26 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
 
 5. **cron 등록**: `crontab -e`에 [`deploy/crontab.example`](../deploy/crontab.example)의 줄을 붙여 넣는다 (기존 백업 줄은 유지)
 
+## 진행 확인
+
+`scripts/progress.sh`: 최근 24시간 작업 상태, 최근 1시간 처리 수, 처리 중 작업, 큐, 미해결 실패, 오늘 오류 로그, 워커 재시작, 데이터 디스크.
+
 ## 다시 배포 (코드가 바뀌었을 때)
 
-`scripts/deploy.sh` 한 번. 워커는 SIGTERM을 받으면 지금 작업까지 하고 멈춘다 (최대 60초). 그 안에 못 끝낸 작업은 다시 뜬 워커가 회수해 처음부터 다시 한다 (저장은 멱등).
+`scripts/deploy.sh` 한 번. pull로 `deploy.sh` 자신이 바뀌면 새 버전으로 다시 실행한다 (예전 스크립트 + 새 compose 조합 방지). `logs` 아래에 지금 계정이 쓸 수 없는 폴더가 있으면 고치는 명령을 알려 주고 멈춘다.
+**백필 같은 긴 작업 중에는 배포하지 않는다** (워커가 재시작되고 처리 중이던 작업은 처음부터 다시 한다). 워커는 SIGTERM을 받으면 지금 작업까지 하고 멈춘다 (최대 60초). 그 안에 못 끝낸 작업은 다시 뜬 워커가 회수해 처음부터 다시 한다 (저장은 멱등).
 
 ## 매일 일정 (KST, cron)
 
 | 시각 | 작업 | 비고 |
 |---|---|---|
 | 평일 07:30 | `ls.stock_master` | 장 전. 신규 상장·종목명·시장 변경, 폐지(추정) |
-| 평일 18:30 | `ls.daily_price`, `ls.investor_flow` 그날 | 장 마감 후, 워커 2개가 동시에 (확정 시각은 확인 필요) |
+| 평일 18:30 | `ls.daily_price`, `ls.investor_flow` **최근 14일** (`lookback_days`) | 장 마감 후, 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
 | 21:00, 00:00, 03:00, 06:00 | `collector.retry_failures` | 미해결 실패 재수집 |
 | 03:30 | DB 백업 (기존) | `pg_dump` → GCS |
 
-cron은 작업을 넣기만 한다. 서버가 꺼져 있던 시각의 작업은 건너뛰므로, 그날 수집이 빠졌으면 손으로 넣는다:
-`scripts/enqueue.sh ls.investor_flow --target-date 2026-12-21`
+cron은 작업을 넣기만 한다. 서버가 꺼져 있던 시각의 작업은 건너뛰지만, 다음 날 수집이 최근 14일을 받으므로 2주 안의 공백은 자동으로 메워진다. 더 길게 꺼져 있었으면 손으로 넣는다:
+`scripts/enqueue.sh ls.investor_flow --target-date today --params '{"lookback_days": 60}'`
 
 ## 로그
 

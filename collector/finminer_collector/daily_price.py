@@ -11,7 +11,7 @@
 
 작업: ls.daily_price
   params: {"stock_codes": [...] (없으면 그날 상장 중 전 종목), "from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}
-  from/to가 없으면 작업의 target_date 하루.
+  from/to가 없으면 target_date 기준 lookback_days일 전부터 (기본 0 = 그날 하루, jobparams 참고).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import psycopg
 
 from .db import stock_periods, upsert
 from .jobqueue import JobContext, JobResult
+from .jobparams import resolve_range
 from .jobs import register
 from .sources.ls import LsClient, LsResponse
 
@@ -170,20 +171,9 @@ def save(conn: psycopg.Connection, stock_code: str, bars: Sequence[Bar], *, full
 client_factory: Callable[[JobContext], LsClient] = lambda ctx: LsClient(ctx.redis, ctx.settings)  # noqa: E731
 
 
-def _date_param(value: str | None, fallback: date | None, name: str) -> date:
-    if value:
-        return date.fromisoformat(value)
-    if fallback is None:
-        raise ValueError(f"{JOB_TYPE}: params.{name} 또는 target_date가 필요합니다")
-    return fallback
-
-
 @register(JOB_TYPE)
 def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
-    start = _date_param(params.get("from"), ctx.job.target_date_value, "from")
-    end = _date_param(params.get("to"), ctx.job.target_date_value, "to")
-    if start > end:
-        raise ValueError(f"{JOB_TYPE}: from({start})이 to({end})보다 늦습니다")
+    start, end = resolve_range(params, ctx.job.target_date_value, JOB_TYPE)
     full_history = start <= LS_HISTORY_START
 
     codes: list[str] = params.get("stock_codes") or _active_codes(ctx.conn, end)
