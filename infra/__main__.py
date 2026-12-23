@@ -21,6 +21,10 @@ alert_channel_id = config.require("alertChannelId")
 # 웹 공개 (#109). 도메인·허용 계정은 개인 정보라 스택 설정(Pulumi.<stack>.yaml, git 제외)에만 둔다
 web_domain = config.require("webDomain")
 iap_members = config.require_object("iapMembers")  # 예: ["user:me@example.com"]
+# IAP용 OAuth 클라이언트 (콘솔에서 만듦, docs/deploy.md). Google 관리형 클라이언트는 조직 내부 사용자만 받아
+# 조직이 없는 개인 gmail은 허용 목록에 있어도 "You don't have access"가 난다.
+iap_client_id = config.require("iapClientId")
+iap_client_secret = config.require_secret("iapClientSecret")
 
 protect = pulumi.ResourceOptions(protect=True)
 
@@ -489,7 +493,11 @@ web_backend = gcp.compute.BackendService(
     timeout_sec=30,
     health_checks=web_health_check.id,
     backends=[{"group": web_group.self_link, "balancing_mode": "UTILIZATION", "capacity_scaler": 1.0}],
-    iap={"enabled": True},
+    iap={
+        "enabled": True,
+        "oauth2_client_id": iap_client_id,
+        "oauth2_client_secret": iap_client_secret,
+    },
     log_config={"enable": True, "sample_rate": 1.0},
     opts=protected(depends_on=[iap_api]),
 )

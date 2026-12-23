@@ -174,6 +174,12 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
 ### 처음 한 번 (GCP·DNS)
 
 1. Pulumi 스택 설정 (git 제외 파일): `pulumi config set webDomain <웹 주소>`, `pulumi config set --path 'iapMembers[0]' user:<Google 계정>`
+   - **IAP용 OAuth 클라이언트는 콘솔에서 만든다** (Pulumi 원칙의 예외). Google 관리형 클라이언트는 조직 내부 사용자만 받아
+     조직 없는 개인 gmail은 허용해도 "You don't have access"가 나고, 외부 사용자용 동의 화면·클라이언트를 만드는 API는 없다 (`gcp.iap.Brand`·`Client`는 내부용, 지원 중단).
+     1. Google Auth Platform → Branding(앱 이름·지원 이메일) → Audience: **External**, Test users에 허용할 계정 추가
+     2. Clients → Web application 생성 → 승인된 JavaScript 원본은 비움, 리디렉션 URI `https://iap.googleapis.com/v1/oauth/clientIds/<CLIENT_ID>:handleRedirect`
+     3. `pulumi config set iapClientId <CLIENT_ID>`, `pulumi config set --secret iapClientSecret` (값은 프롬프트로. 명령줄에 쓰면 셸 기록에 남는다)
+   - 계정을 늘리려면 `iapMembers`와 Test users **둘 다**에 추가
 2. `pulumi preview --diff` → `pulumi up` → 출력 `web_ip`
 3. DNS: 웹 주소의 **A 레코드 → `web_ip`**
 4. Google 관리 인증서 발급 대기 (DNS 반영 뒤 수십 분~수 시간). 상태: `gcloud compute ssl-certificates describe finminer-web-cert --global --format='value(managed.status)'` → `ACTIVE`
