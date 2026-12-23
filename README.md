@@ -46,7 +46,7 @@ KOSPI·KOSDAQ 전 종목의 시세·재무·배당 데이터와 공시, 뉴스, 
 | 수집 | `collector/` | 출처별 어댑터, 스케줄러, 작업 큐 워커, 실시간 구독 관리 |
 | 저장 | `compose.yaml` | PostgreSQL: 확정 데이터 / Redis: 작업 큐, 호출 제한, 토큰, 현재가·당일 봉 |
 | 제공 | `api/` | 서비스 API, 관리 API, 실시간 전달 (SSE · WebSocket), MCP 서버 (예정) |
-| 사용 | `web/`, 별도 저장소, `research/`, `agent/` | 종목 정보 화면, 수집 관리, 분석·백테스트, AI 에이전트 (예정) |
+| 사용 | `finminer-web` (별도 저장소), `research/`, `agent/` | 종목 정보 화면·백오피스, 분석·백테스트, AI 에이전트 (예정) |
 
 - 수집과 제공은 서로 직접 호출하지 않고 **저장(PostgreSQL · Redis)을 통해서만** 만납니다.
 - 테이블 구조는 `api/`의 **Flyway만** 바꿉니다. 수집기와 분석 코드는 데이터를 읽고 쓰기만 합니다.
@@ -84,8 +84,7 @@ ERD: [docs/erd/erd.dbml](docs/erd/erd.dbml) (dbdiagram.io 또는 VS Code dbdiagr
 | 수집기 | Python 3.14 (uv) | 예정 |
 | 큐·캐시 | Redis 8.12 (Docker, AOF, `volatile-lru`, 512MB) | 구성됨 |
 | 이벤트 스트리밍 | Kafka | VI·실시간 수집 때 도입 |
-| 사용자 웹 | 미정 (`web/`) | 예정 |
-| 백오피스 | React + TypeScript (Vite), 별도 저장소 | 예정 |
+| 사용자 웹 · 백오피스 | 별도 비공개 저장소 `finminer-web` (프론트 모노레포: `apps/web`, `apps/admin`, `packages/api-client`). 백오피스는 React + TypeScript 계획, 사용자 웹 프레임워크는 첫 화면 때 결정 | 예정 |
 | 차트 | TradingView Lightweight Charts | 예정 |
 | LLM · 에이전트 | MCP 서버 (데이터 조회 도구), A2A (다중 에이전트, 선택) | 예정 |
 | 클라우드 | GCP (서울 리전 asia-northeast3), Compute Engine VM + Docker Compose | 구성됨 |
@@ -214,7 +213,7 @@ cd api
 
 ## 프로젝트 구조
 
-모노레포입니다. 사용자용 서비스는 이 저장소에, 관리자용 백오피스는 별도 저장소에 둡니다.
+백엔드 모노레포입니다 (API, 수집기, 분석, 인프라). 프론트엔드(사용자 웹 + 백오피스)는 별도 비공개 저장소 `finminer-web`에 두고, `api/`가 만드는 OpenAPI 명세로 API 클라이언트를 생성해 연결합니다 (#100).
 
 ```
 finminer/
@@ -227,9 +226,8 @@ finminer/
 │       │       ├── application.properties
 │       │       └── db/migration/    # Flyway SQL 파일 (스키마의 기준)
 │       └── test/kotlin/com/finminer/
-├── collector/                       # 수집기 (Python, uv) — 예정
+├── collector/                       # 수집기 (Python, uv): 종목 마스터·일봉·수급, 작업 큐 워커
 ├── research/                        # 분석·백테스트 (Python, uv) — 예정
-├── web/                             # 사용자 웹 — 예정
 ├── agent/                           # LLM 에이전트 (Python) — 예정, MCP 서버는 api/에 둠
 ├── infra/                           # 클라우드 인프라 (Pulumi, Python, uv)
 ├── docs/erd/                        # ERD (DBML, dbdiagram 레이아웃)
