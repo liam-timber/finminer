@@ -66,8 +66,23 @@ main() {
   docker compose --profile collector build collector
   docker compose --profile collector up -d --wait collector
 
+  step "웹·API (#109)"
+  web_dir="${WEB_SRC_DIR:-$root/../finminer-web}"
+  if [ -d "$web_dir/.git" ] && [ -f "$web_dir/Dockerfile" ]; then
+    git -C "$web_dir" pull --ff-only
+    git -C "$web_dir" log --oneline -1
+    export WEB_SRC_DIR="$web_dir"
+    docker compose --profile app build api web
+    docker compose --profile app up -d --wait api web
+    # Caddyfile은 파일 마운트라 바뀌어도 Caddy가 다시 읽지 않는다. 매번 새로 띄운다 (몇 초)
+    docker compose --profile app up -d --wait --force-recreate gateway
+    echo "gateway 확인: $(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${GATEWAY_PORT:-8088}/healthz")"
+  else
+    echo "finminer-web이 없거나 Dockerfile이 없어 웹·API는 건너뜀: $web_dir (docs/deploy.md 웹 배포)"
+  fi
+
   step "상태"
-  docker compose --profile collector ps
+  docker compose --profile collector --profile app ps
   docker compose --profile collector logs --tail 20 collector
   echo
   echo "배포 완료: $(git rev-parse --short HEAD)"

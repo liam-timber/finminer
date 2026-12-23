@@ -1,0 +1,38 @@
+# gateway (#109): GCP HTTPS 로드밸런서(IAP) → VM:8088 → 여기 → web / api.
+# TLS는 로드밸런서가 끝낸다 (로드밸런서 → VM은 GCP 내부망 HTTP). 방화벽은 Google 로드밸런서·헬스체크 대역만 허용
+{
+	admin off
+	auto_https off
+}
+
+:80 {
+	encode zstd gzip
+
+	# 응답이 다 만들어진 뒤에 적용 (defer): 뒤쪽(web·api)이 준 헤더보다 우선
+	header {
+		defer
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+		-X-Powered-By
+	}
+
+	# 로드밸런서 헬스체크 (IAP를 거치지 않는다). 뒤쪽 상태와 상관없이 gateway가 떠 있는지만
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# API와 API 문서 (IAP 뒤라 허용한 계정만 볼 수 있다)
+	@api path /api/* /v3/api-docs /v3/api-docs/* /swagger-ui.html /swagger-ui/*
+	handle @api {
+		reverse_proxy api:8080
+	}
+
+	# 그 밖은 화면. web 컨테이너 계약: non-root, :8080에서 정적 파일 + SPA 라우팅 (finminer-web Dockerfile)
+	handle {
+		reverse_proxy web:8080
+	}
+}

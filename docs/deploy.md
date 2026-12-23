@@ -130,6 +130,60 @@ WHERE f.resolved_at IS NULL ORDER BY f.id DESC LIMIT 50;
 
 DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-through-iap -- -L 15432:localhost:5432 -N` → `localhost:15432`
 
+## 웹·API 공개 (#109)
+
+```
+브라우저 ─HTTPS─▶ GCP 로드밸런서 (고정 IP, Google 관리 인증서)
+                   └ IAP: 허용한 Google 계정만 ─▶ VM:8088 gateway(Caddy) ─┬─ /      ─▶ web (finminer-web)
+                                                                        └─ /api/* ─▶ api ─▶ postgres (읽기 전용)
+```
+- VM에 외부 IP 없음. GCP 방화벽은 Google 로드밸런서·헬스체크 대역에서 8088만 허용
+- **증권사 시세 재배포 방지**: 약관 확인 전까지 IAP로 본인만
+- VM이 꺼진 시간(평일 21:30~06:00, 주말)에는 502. 로드밸런서 요금은 24시간 (월 약 $18~, 확인 필요)
+
+### 처음 한 번 (서버)
+
+1. **읽기 전용 DB 계정** `finminer_ro`: [docs/local-dev.md](local-dev.md)의 "읽기 전용 계정"
+2. **서버 `.env`에 추가**
+   ```
+   API_DB_USER=finminer_ro
+   API_DB_PASSWORD=<finminer_ro 비밀번호>
+   GATEWAY_BIND=0.0.0.0
+   ```
+   `GATEWAY_BIND=0.0.0.0`: 로드밸런서가 VM 내부 IP:8088로 온다. VM에 외부 IP가 없고 방화벽이 Google 대역만 허용하므로 인터넷에서 직접 닿지 않는다
+3. **finminer-web 받기 (비공개 저장소, 읽기 전용 배포 키)**
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/finminer-web-deploy -N "" -C "finminer-dev deploy (read-only)"
+   cat ~/.ssh/finminer-web-deploy.pub
+   ```
+   GitHub `liam-timber/finminer-web` → Settings → Deploy keys → Add deploy key: 위 공개키, **Allow write access 끔**
+   ```bash
+   cat >> ~/.ssh/config <<'CFG'
+   Host github-finminer-web
+     HostName github.com
+     User git
+     IdentityFile ~/.ssh/finminer-web-deploy
+     IdentitiesOnly yes
+   CFG
+   chmod 600 ~/.ssh/config
+   git clone git@github-finminer-web:liam-timber/finminer-web.git ~/dev/finminer-web
+   ```
+   `deploy.sh`는 `../finminer-web`(= `~/dev/finminer-web`)을 찾는다. 다른 곳이면 `.env`에 `WEB_SRC_DIR`
+4. `scripts/deploy.sh` → `== 웹·API` 단계에서 api·web 빌드, gateway 재시작, `gateway 확인: 200`
+
+### 처음 한 번 (GCP·DNS)
+
+1. Pulumi 스택 설정 (git 제외 파일): `pulumi config set webDomain <웹 주소>`, `pulumi config set --path 'iapMembers[0]' user:<Google 계정>`
+2. `pulumi preview --diff` → `pulumi up` → 출력 `web_ip`
+3. DNS: 웹 주소의 **A 레코드 → `web_ip`**
+4. Google 관리 인증서 발급 대기 (DNS 반영 뒤 수십 분~수 시간). 상태: `gcloud compute ssl-certificates describe finminer-web-cert --global --format='value(managed.status)'` → `ACTIVE`
+5. 브라우저에서 `https://<웹 주소>` → Google 로그인 → 화면
+
+### web 컨테이너 계약 (finminer-web Dockerfile)
+- 저장소 루트에 `Dockerfile`. 빌드 결과는 정적 파일 + SPA 라우팅 (모르는 경로는 `index.html`)
+- **non-root, :8080**, 특별한 리눅스 권한 없이 동작 (compose가 `cap_drop: ALL`, 읽기 전용 파일 시스템, `/tmp`만 쓰기)
+- API는 같은 출처 `/api` (API 주소를 빌드에 넣지 않는다)
+
 ## 모니터링 (다음 단계: Prometheus·Grafana)
 
 지금 로그 형식과 실행 이력은 아래 구성을 붙일 수 있게 맞춰 두었다.
