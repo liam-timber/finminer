@@ -54,7 +54,7 @@ data class AdjustmentEvent(
     val date: LocalDate,
     /** 예: 50:1 액면분할 = 0.02 */
     val ratio: BigDecimal,
-    /** LS_RATE: LS 수정비율(정확), LS_ADJ_INFERRED: LS 수정주가에서 추정 */
+    /** BASE_PRICE: 기준가 / 전일 종가 (정확), LS_RATE: 기준가가 없는 날 LS 수정비율 (소수 둘째 자리 % 반올림) */
     val method: String,
 )
 

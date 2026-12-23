@@ -56,9 +56,10 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
      scripts/enqueue.sh backfill ls.price_adjustment --to today --limit 5   # 시험: 005930 등 결과 확인
      scripts/enqueue.sh backfill ls.price_adjustment --to today
      ```
-     - t8410 `sujung=Y` 전 기간 (일봉 백필과 같은 호출 수, 약 10시간). t8410은 초당 1건이라 워커 2개여도 빨라지지 않는다
+     - t1305(기간별주가) 전 기간으로 기준가(`daily_price.base_price`)를 채우고 이벤트를 만든다. 초당 1건, 페이지 수가 일봉 백필과 같아 약 10시간 (t1305 한 번에 500일을 주는지 확인 필요)
+     - t1305는 t8410·t1717과 호출 한도 버킷이 따로라, 다른 수집과 겹쳐도 서로 느려지지 않는다
      - 큐는 먼저 넣은 순서라, 끝나기 전에 18:30 매일 수집을 넣으면 그 뒤로 밀린다 → 아침(07:40)에 넣거나 긴 백필처럼 VM 종료 일정을 잠시 뺀다
-     - 결과: `price_adjustment_event`. 검증은 로그 `adjust_mismatch`(LS 수정 종가와 1원 넘게 다른 날, 종목마다 한 줄)·`adjust_summary`
+     - 결과: `price_adjustment_event` (BASE_PRICE: 기준가 / 전일 종가, 기준가가 없는 날만 LS_RATE). 검증 로그: `base_close_mismatch`(t1305 종가 ≠ 원주가), `adjust_rate_mismatch`(기준가 비율 ≠ LS rate), `adjust_summary`
 
 5. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
@@ -110,7 +111,7 @@ cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시
 |---|---|
 | `ts`, `level`, `logger`, `msg` | 시각(KST), 수준, 모듈, 메시지 |
 | `job_type`, `job_id`, `run_id`, `attempt` | 작업 처리 중인 로그에 자동으로 붙음 |
-| `event` | `job_start`, `job_done`(`status`, `duration_ms`, `total_count`, `success_count`), `job_gave_up`, `ls_retry`(`tr_cd`, `retry_attempt`, `delay_sec`), `ls_retry_exhausted`, `target_failed`(`stock_code`, `error_code`), `price_anomaly`(`stock_code`, `count`. OHLC 불일치, 종목마다 한 줄), `sum_mismatch`(`kind`, `stock_code`, `count`, `first_date`, `last_date`, `max_diff`. 종목마다 한 줄), `adjust_mismatch`(`stock_code`, `count`, `max_diff`, `first_date`, `last_date`. 다시 만든 수정 종가 ≠ LS 수정 종가, #20), `adjust_rate_mismatch`(`stock_code`, `first_date`. LS 수정비율과 수정주가 추정이 다름), `adjust_summary`(`rate_events`, `inferred_events`, `mismatch_count`), `redis_error`(`delay_sec`, `count`)·`redis_recovered`, `fatal`(비정상 종료), `enqueued`, `backfill_enqueued` |
+| `event` | `job_start`, `job_done`(`status`, `duration_ms`, `total_count`, `success_count`), `job_gave_up`, `ls_retry`(`tr_cd`, `retry_attempt`, `delay_sec`), `ls_retry_exhausted`, `target_failed`(`stock_code`, `error_code`), `price_anomaly`(`stock_code`, `count`. OHLC 불일치, 종목마다 한 줄), `sum_mismatch`(`kind`, `stock_code`, `count`, `first_date`, `last_date`, `max_diff`. 종목마다 한 줄), `base_close_mismatch`(`stock_code`, `count`, `first_date`, `last_date`. t1305 종가 ≠ 원주가라 기준가 저장 안 함, #20), `adjust_rate_mismatch`(`stock_code`, `count`. 기준가 비율이 LS rate 반올림 범위 밖이거나 rate만 있음), `adjust_summary`(`base_events`, `rate_events`, `mismatch_count`, `count`), `redis_error`(`delay_sec`, `count`)·`redis_recovered`, `fatal`(비정상 종료), `enqueued`, `backfill_enqueued` |
 
 - 로그 파일은 서버 계정 소유라 `sudo` 없이 읽는다. 컨테이너가 서버 계정 uid로 돌기 때문 (`HOST_UID`, `scripts/deploy.sh`·`enqueue.sh`가 넘김)
 - `logs/collector`는 스크립트가 먼저 만든다. Docker가 대신 만들면 root 소유가 돼 컨테이너가 쓰지 못한다
@@ -130,8 +131,9 @@ docker compose --profile collector logs --no-log-prefix collector | grep -c '"ev
 ```sql
 -- 수정주가 계수 (#20): 방법별 개수, 추정 비율이 큰 종목
 SELECT method, count(*), count(DISTINCT stock_id) FROM price_adjustment_event GROUP BY method;
-SELECT s.stock_code, s.name, e.event_date, e.ratio, e.ratio_error FROM price_adjustment_event e
-JOIN stock s ON s.id = e.stock_id WHERE e.method = 'LS_ADJ_INFERRED' ORDER BY e.ratio_error DESC LIMIT 20;
+SELECT s.stock_code, s.name, e.event_date, e.ratio, e.ls_rate FROM price_adjustment_event e
+JOIN stock s ON s.id = e.stock_id WHERE e.method = 'BASE_PRICE' AND e.ls_rate IS NULL ORDER BY e.event_date DESC LIMIT 20;  -- rate 표시 없는 이벤트
+SELECT count(*) FILTER (WHERE base_price IS NOT NULL) AS with_base, count(*) FROM daily_price;                                  -- 기준가 채워진 비율
 -- 최근 실행
 SELECT job_name, target_date, status, total_count, success_count, finished_at - started_at AS took
 FROM collection_run ORDER BY id DESC LIMIT 20;

@@ -38,7 +38,7 @@ EXTRA_FIELDS = (
     "event", "status", "duration_ms", "total_count", "success_count",
     "tr_cd", "stock_code", "error_code", "delay_sec", "retry_attempt", "count",
     "kind", "first_date", "last_date", "max_diff",
-    "rate_events", "inferred_events", "mismatch_count",
+    "base_events", "rate_events", "mismatch_count",
 )
 
 _job_context: contextvars.ContextVar[dict[str, Any]] = contextvars.ContextVar("job_context", default={})

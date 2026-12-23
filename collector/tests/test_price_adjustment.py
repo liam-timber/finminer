@@ -1,6 +1,6 @@
-"""수정주가 계수 (#20): 구간 나누기·이벤트 추정·rate 우선·검증·저장 규칙·작업 핸들러.
+"""기준가·수정주가 계수 (#20): t1305 파싱·연속 조회, 기준가 이벤트, rate 대체·검증, 저장, 작업 핸들러.
 
-실측 사례를 본뜬 합성 데이터 + 가짜 LS 서버(sujung=Y) + 실제 PostgreSQL·Redis 컨테이너.
+가짜 LS 서버(t1305) + 실제 PostgreSQL·Redis 컨테이너.
 """
 
 import json
@@ -30,113 +30,91 @@ def weekdays(start: date, n: int) -> list[date]:
     return days
 
 
-def series(raw: list[int], events: dict[int, float], start=date(2018, 4, 2)):
-    """raw 종가와 {인덱스: ratio} 이벤트로 (날짜, 원, LS 수정) 목록. LS 수정 = round(원 × 뒤 이벤트 곱)."""
-    dates = weekdays(start, len(raw))
-    out = []
-    for i, (d, c) in enumerate(zip(dates, raw)):
-        factor = 1.0
-        for j, r in events.items():
-            if j > i:
-                factor *= r
-        out.append((d, c, round(c * factor)))
-    return out
+def t1305_row(d: date, close: int, base: int) -> dict:
+    diff = close - base
+    sign = "2" if diff > 0 else ("5" if diff < 0 else "3")
+    return {"date": d.strftime("%Y%m%d"), "open": close, "high": close, "low": close, "close": close,
+            "sign": sign, "change": abs(diff), "diff": "0.00", "volume": 1}
 
 
-def days_of(rows):
-    return [pa.Day(d, c, a) for d, c, a in rows]
+# ── 파싱·순수 계산 ───────────────────────────────────────
+
+def test_parse_signs_change_and_skips_empty_close():
+    rows = pa.parse_rows([
+        {"date": "20180503", "close": 2650000, "sign": "2", "change": 10000},   # 상승: 기준가 = 종가 - 대비
+        {"date": "20180504", "close": 51900, "sign": "5", "change": 1100},      # 하락: 기준가 = 종가 + 대비
+        {"date": "20180507", "close": 51900, "sign": "3", "change": 0},
+        {"date": "20180508", "close": 0, "sign": "3", "change": 0},
+    ])
+    assert [(r.trade_date.day, r.close_price, r.base_price) for r in rows] == [
+        (3, 2650000, 2640000), (4, 51900, 53000), (7, 51900, 51900)]
+    assert pa.signed_change("4", "-300") == -300   # 부호가 붙어 와도 sign 기준
 
 
-# ── 구간·추정 ───────────────────────────────────────────
-
-def test_split_without_rate_is_inferred_exactly():
-    """005930 2018-05-04 50:1 분할 모양 (rate가 없다고 가정): 이전 265만 원대 → 5만 원대."""
-    raw = [2650000 + 1000 * (i % 7) for i in range(20)] + [53000 + 100 * (i % 5) for i in range(20)]
-    rows = series(raw, {20: 0.02})
-    segs = pa.segments(days_of(rows))
-    events = pa.inferred_events(segs)
-    assert len(segs) == 2 and len(events) == 1
-    e = events[0]
-    assert e.event_date == rows[20][0] and e.method == pa.METHOD_INFERRED
-    assert abs(float(e.ratio) - 0.02) <= float(e.ratio_error) and float(e.ratio_error) < 1e-3
+def price(d, close, base=None, rate=None):
+    return pa.PriceRow(d, close, base, 0 if rate is None else 1, None if rate is None else Decimal(rate))
 
 
-def test_small_event_on_high_price_is_found():
-    """035720 2017-07-10 ×0.996 모양: 10만 원대라 1원 반올림보다 훨씬 큰 변화."""
-    raw = [100000 + 50 * (i % 9) for i in range(30)]
-    rows = series(raw, {15: 0.996})
-    events = pa.inferred_events(pa.segments(days_of(rows)))
-    assert [e.event_date for e in events] == [rows[15][0]]
-    assert abs(float(events[0].ratio) - 0.996) < 1e-4
+def test_base_price_event_is_exact_and_rate_fills_gaps():
+    """005930 2018-05-04 50:1 분할: 기준가 53,000 / 전일 종가 2,650,000 = 0.02. 기준가 없는 옛날은 rate로."""
+    d = weekdays(date(2018, 4, 30), 6)
+    rows = [
+        price(d[0], 1000, None, None),
+        price(d[1], 1000, None, "-8.97"),              # 기준가 없음 → LS_RATE
+        price(d[2], 2650000, 2650000 + 0, None),        # 기준가 = 전일 종가가 아니지만 전일 종가 1000 → 이벤트
+        price(d[3], 2650000, 2650000),                  # 평소
+        price(d[4], 51900, 53000, "-98.00"),            # 분할
+        price(d[5], 52000, 51900),
+    ]
+    events = pa.events_from(rows, d[1])
+    assert [(e.event_date, e.method) for e in events] == [
+        (d[1], "LS_RATE"), (d[2], "BASE_PRICE"), (d[4], "BASE_PRICE")]
+    rate, _, split = events
+    assert rate.ratio == Decimal("0.9103000000") and rate.ratio_error > 0
+    assert split.ratio == Decimal("0.0200000000") and split.ratio_error == 0
+    assert pa.events_from(rows, d[3]) == [split]     # 구간 앞 날짜는 전일 종가로만 쓴다
 
 
-def test_rounding_noise_alone_makes_no_event():
-    """오래된 저가 구간: 수정 종가가 수십 원이라 반올림 흔들림이 크지만 이벤트는 없다."""
-    raw = [3000 + 37 * (i % 11) for i in range(60)]
-    rows = series(raw, {60: 0.0123})  # 구간 밖(미래) 이벤트 하나 → 전체가 같은 배율
-    assert pa.inferred_events(pa.segments(days_of(rows))) == []
+def test_rate_disagreements():
+    d = weekdays(date(2003, 8, 18), 4)
+    rows = [
+        price(d[0], 10000, 10000),
+        price(d[1], 9839, 9839, "-1.61"),     # 기준가 9839 / 전일 10000 = 0.9839 = rate → 일치
+        price(d[2], 9839, 9839, "5.00"),      # rate가 있는데 기준가 변화 없음 → 다름
+        price(d[3], 6000, 6400, "-34.95"),    # 6400 / 9839 = 0.650473 vs 0.6505 → rate 반올림 범위 안
+    ]
+    events = pa.events_from(rows, d[1])
+    found = pa.rate_disagreements(rows, events, d[1])
+    assert [x for x, _ in found] == [d[2]]
+    far = [price(d[0], 10000, 10000), price(d[1], 9000, 9000, "-1.61")]   # 0.9 vs 0.9839
+    assert len(pa.rate_disagreements(far, pa.events_from(far, d[1]), d[1])) == 1
 
 
-def test_one_day_spike_is_dropped():
-    rows = series([50000] * 21, {})
-    d, c, a = rows[10]
-    rows[10] = (d, c, a * 3)  # 그날만 LS 수정 종가가 튐 (자료 오류)
-    segs = pa.segments(days_of(rows))
-    assert len(segs) == 1 and segs[0].days == 20   # 튄 날만 빠지고 앞뒤가 한 구간
+# ── 가짜 LS 서버 ────────────────────────────────────────
 
+class FakeT1305:
+    """최근부터 cnt개씩. 다음 페이지는 OutBlock.date(이번 페이지 가장 이른 날의 전날)를 InBlock.date로."""
 
-def test_rate_wins_over_inference_and_warns_when_far(caplog):
-    d = date(2018, 5, 4)
-    rate = pa.rate_event(d, 1073745924, Decimal("-98.00"))
-    assert rate.ratio == Decimal("0.0200000000") and rate.ratio_error == 0
-    close = pa.Event(d, Decimal("0.0200001"), Decimal("0.0001"), pa.METHOD_INFERRED)
-    far = pa.Event(d, Decimal("0.03"), Decimal("0.0001"), pa.METHOD_INFERRED)
-    other = pa.Event(date(2019, 1, 2), Decimal("2"), Decimal("0.001"), pa.METHOD_INFERRED)
-    with caplog.at_level(logging.WARNING, logger="finminer_collector.price_adjustment"):
-        assert pa.combine([rate], [close, other], "005930") == [rate, other]
-        assert not caplog.records
-        assert pa.combine([rate], [far], "005930") == [rate]
-    assert [r.event for r in caplog.records] == ["adjust_rate_mismatch"]
-
-
-@pytest.mark.parametrize("rate", [None, Decimal("0"), Decimal("-100")])
-def test_no_rate_event_without_usable_rate(rate):
-    assert pa.rate_event(date(2020, 1, 2), 0, rate) is None
-
-
-def test_mismatch_check_uses_events_after_each_day():
-    rows = series([10000] * 10 + [5000] * 10, {10: 0.5})
-    days = days_of(rows)
-    event = pa.Event(rows[10][0], Decimal("0.5"), Decimal(0), pa.METHOD_RATE)
-    assert pa.mismatches(days, [event], 1.0) == []
-    missing = pa.mismatches(days, [], 1.0)          # 이벤트를 빠뜨리면 이전 10일이 전부 다르다
-    assert len(missing) == 10 and missing[0][1] == pytest.approx(5000)
-
-
-# ── DB·작업 ─────────────────────────────────────────────
-
-class FakeT8410Y:
-    """sujung=Y 요청에 rows의 LS 수정 종가를 준다. 최근 구간부터 qrycnt개씩, cts_date로 이어 받기."""
-
-    def __init__(self, rows_by_code: dict[str, list[tuple[date, int, int]]]) -> None:
-        self.rows = rows_by_code
-        self.requests: list[dict] = []
+    def __init__(self, rows_by_code: dict[str, list[dict]], fail_codes=()) -> None:
+        self.rows = {c: sorted(r, key=lambda x: x["date"]) for c, r in rows_by_code.items()}
+        self.fail_codes = set(fail_codes)
+        self.requests: list[tuple[dict, str]] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/oauth2/token":
             return httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
-        block = json.loads(request.content)["t8410InBlock"]
-        self.requests.append(block)
-        parse = lambda s: date(int(s[:4]), int(s[4:6]), int(s[6:]))  # noqa: E731
-        sdate, edate = parse(block["sdate"]), parse(block["cts_date"] or block["edate"])
-        days = [r for r in self.rows.get(block["shcode"], []) if sdate <= r[0] <= edate]
-        page = days[-block["qrycnt"]:]
-        more = len(days) > len(page)
-        cts = (page[0][0] - timedelta(days=1)).strftime("%Y%m%d") if more else ""
-        out = [{"date": d.strftime("%Y%m%d"), "open": a, "high": a, "low": a, "close": a, "jdiff_vol": 1,
-                "value": 1, "jongchk": 0, "rate": "0.00", "pricechk": 0} for d, _, a in page]
-        return httpx.Response(200, headers={"tr_cont": "Y" if more else "N", "tr_cont_key": "0"}, json={
-            "rsp_cd": "00000", "t8410OutBlock": {"shcode": block["shcode"], "cts_date": cts}, "t8410OutBlock1": out})
+        block = json.loads(request.content)["t1305InBlock"]
+        self.requests.append((block, request.headers["tr_cont"]))
+        if block["shcode"] in self.fail_codes:
+            return httpx.Response(200, json={"rsp_cd": "IGW00121", "rsp_msg": "오류"})
+        rows = [r for r in self.rows.get(block["shcode"], []) if not block["date"] or r["date"] <= block["date"]]
+        page = rows[-block["cnt"]:]
+        more = len(rows) > len(page)
+        nxt = (date(int(page[0]["date"][:4]), int(page[0]["date"][4:6]), int(page[0]["date"][6:]))
+               - timedelta(days=1)).strftime("%Y%m%d") if more else ""
+        return httpx.Response(200, headers={"tr_cont": "Y" if more else "N", "tr_cont_key": "k" if more else ""},
+                              json={"rsp_cd": "00000", "t1305OutBlock": {"date": nxt, "cnt": len(page)},
+                                    "t1305OutBlock1": list(reversed(page))})   # 최근부터
 
 
 @pytest.fixture()
@@ -148,9 +126,22 @@ def ls_settings(settings):
 def make_client(redis_client, ls_settings, fake) -> LsClient:
     http = httpx.Client(base_url="https://ls.invalid", transport=httpx.MockTransport(fake.handler))
     client = LsClient(redis_client, ls_settings, http=http)
-    client._buckets["t8410"]._limit = RateLimit(capacity=1000, refill_per_sec=1000)
+    client._buckets["t1305"]._limit = RateLimit(capacity=1000, refill_per_sec=1000)
     return client
 
+
+def test_fetch_range_pages_back_until_start(redis_client, ls_settings, monkeypatch):
+    monkeypatch.setattr(pa, "PAGE_SIZE", 10)
+    days = weekdays(date(2026, 10, 1), 60)
+    fake = FakeT1305({"005930": [t1305_row(d, 100, 100) for d in days]})
+    got = pa.fetch_range(make_client(redis_client, ls_settings, fake), "005930", days[25], days[40])
+    assert [r.trade_date for r in got] == days[25:41]
+    assert len(fake.requests) == 4                      # 60일 중 최근부터 10개씩, 25번째 날이 나오면 멈춤
+    assert fake.requests[0][1] == "N" and fake.requests[1][1] == "Y" and fake.requests[1][0]["date"]
+    assert all(b["exchgubun"] == "K" and b["dwmcode"] == 1 for b, _ in fake.requests)
+
+
+# ── DB·작업 ─────────────────────────────────────────────
 
 @pytest.fixture()
 def clean_tables(pool):
@@ -165,89 +156,94 @@ def insert_stock(conn, code) -> int:
            VALUES (%s, %s, '테스트', 'KOSPI', 'COMMON', 'LS') RETURNING id""", (code, f"KR7{code}003")).fetchone()[0]
 
 
-def insert_raw(conn, stock_id, rows, rates: dict[date, str] | None = None) -> None:
+def insert_raw(conn, stock_id, closes: list[tuple[date, int]], rates: dict[date, str] | None = None) -> None:
     rates = rates or {}
     with conn.cursor() as cur:
         cur.executemany(
             """INSERT INTO daily_price (stock_id, trade_date, close_price, ls_jongchk, ls_rate, source)
                VALUES (%s, %s, %s, %s, %s, 'LS')""",
-            [(stock_id, d, c, 1 if d in rates else 0, Decimal(rates.get(d, "0.00"))) for d, c, _ in rows])
+            [(stock_id, d, c, 1 if d in rates else 0, Decimal(rates.get(d, "0.00"))) for d, c in closes])
 
 
-def run(conn, redis_client, ls_settings, fake, params):
+def run(conn, redis_client, ls_settings, params):
     job = Job(type=pa.JOB_TYPE, params=params)
     ctx = JobContext(conn, start_run(conn, job.type, None, job.params), job, redis_client, ls_settings)
     return pa.handle(ctx, params)
 
 
-def stored(conn):
-    return conn.execute(
-        "SELECT event_date, ratio, method FROM price_adjustment_event ORDER BY event_date").fetchall()
+def kakao_like():
+    """앞: rate 표시 없는 ×2 이벤트 (기준가로만 보임), 뒤: 5:1 분할 (rate -79.93, 기준가 비율 0.2007)."""
+    days = weekdays(date(2000, 1, 3), 30)
+    closes = [10000] * 10 + [5000] * 10 + [1003] * 10
+    bases = [10000] * 10 + [20000] + [5000] * 9 + [1003.5] + [1003] * 9
+    # 실제 기준가는 정수: 10일째 5000 → 기준가 20000이면 ratio 2.0, 20일째 5000 → 기준가 1003.5는 안 되므로 1004
+    bases[20] = 1004
+    return days, closes, [int(b) for b in bases]
 
 
-def test_handler_stores_rate_and_inferred_events(pool, clean_tables, redis_client, ls_settings, monkeypatch, caplog):
-    """카카오 모양: 앞 이벤트는 rate 없이 ×2.0 (추정), 뒤 이벤트는 rate -79.93 (5:1 분할에 가까움)."""
-    raw = [9000 + 10 * (i % 4) for i in range(30)] + [20000 + 10 * (i % 4) for i in range(30)] \
-        + [4000 + 5 * (i % 4) for i in range(30)]
-    rows = series(raw, {30: 2.0, 60: 0.2007})
-    fake = FakeT8410Y({"035720": rows})
+def test_handler_saves_base_price_and_events(pool, clean_tables, redis_client, ls_settings, monkeypatch, caplog):
+    days, closes, bases = kakao_like()
+    fake = FakeT1305({"035720": [t1305_row(d, c, b) for d, c, b in zip(days, closes, bases)]})
     monkeypatch.setattr(pa, "client_factory", lambda ctx: make_client(redis_client, ls_settings, fake))
-    monkeypatch.setattr("finminer_collector.daily_price.PAGE_SIZE", 25)  # 연속 조회도 거치게
     assert HANDLERS[pa.JOB_TYPE] is pa.handle and TARGET_PARAMS[pa.JOB_TYPE] == "stock_codes"
     with pool.connection() as conn:
         sid = insert_stock(conn, "035720")
-        insert_raw(conn, sid, rows, rates={rows[60][0]: "-79.93"})
+        insert_raw(conn, sid, list(zip(days, closes)), rates={days[20]: "-79.92"})
         with caplog.at_level(logging.INFO, logger="finminer_collector.price_adjustment"):
-            result = run(conn, redis_client, ls_settings, fake,
-                         {"stock_codes": ["035720"], "from": "1985-01-04", "to": rows[-1][0].isoformat()})
-        events = stored(conn)
+            result = run(conn, redis_client, ls_settings,
+                         {"stock_codes": ["035720"], "from": "1985-01-04", "to": days[-1].isoformat()})
+        saved = conn.execute("SELECT count(*) FROM daily_price WHERE base_price IS NOT NULL").fetchone()[0]
+        events = conn.execute("SELECT event_date, ratio, method, ls_rate FROM price_adjustment_event ORDER BY 1").fetchall()
     assert (result.total_count, result.success_count) == (1, 1)
-    assert all(b["sujung"] == "Y" for b in fake.requests)
-    assert [(d, m) for d, _, m in events] == [(rows[30][0], "LS_ADJ_INFERRED"), (rows[60][0], "LS_RATE")]
-    assert abs(float(events[0][1]) - 2.0) < 1e-3 and events[1][1] == Decimal("0.2007000000")
-    assert not [r for r in caplog.records if getattr(r, "event", None) == "adjust_mismatch"]
-    summary = [r for r in caplog.records if getattr(r, "event", None) == "adjust_summary"][0]
-    assert (summary.rate_events, summary.inferred_events, summary.mismatch_count) == (1, 1, 0)
+    assert saved == 30
+    assert events == [(days[10], Decimal("2.0000000000"), "BASE_PRICE", None),
+                      (days[20], Decimal("0.2008000000"), "BASE_PRICE", Decimal("-79.92"))]
+    summary = next(r for r in caplog.records if getattr(r, "event", None) == "adjust_summary")
+    assert (summary.base_events, summary.rate_events, summary.mismatch_count, summary.count) == (2, 0, 0, 0)
 
 
-def test_upsert_keeps_better_estimate_and_full_history_replaces(pool, clean_tables, redis_client, ls_settings,
-                                                                monkeypatch):
-    raw = [10000 + 10 * (i % 3) for i in range(40)] + [5000 + 10 * (i % 3) for i in range(40)]
-    rows = series(raw, {40: 0.5})
-    fake = FakeT8410Y({"000050": rows})
-    monkeypatch.setattr(pa, "client_factory", lambda ctx: make_client(redis_client, ls_settings, fake))
-    end = rows[-1][0].isoformat()
-    with pool.connection() as conn:
-        sid = insert_stock(conn, "000050")
-        insert_raw(conn, sid, rows)
-        run(conn, redis_client, ls_settings, fake, {"stock_codes": ["000050"], "from": "1985-01-04", "to": end})
-        (precise,) = conn.execute("SELECT ratio_error FROM price_adjustment_event").fetchone()
-
-        # 매일 수집처럼 이벤트 앞 하루만 보이는 짧은 구간 → 오차가 커서 백필 값을 덮어쓰지 않는다
-        run(conn, redis_client, ls_settings, fake,
-            {"stock_codes": ["000050"], "from": rows[39][0].isoformat(), "to": rows[45][0].isoformat()})
-        assert conn.execute("SELECT ratio_error FROM price_adjustment_event").fetchone()[0] == precise
-
-        # 사라진 추정은 전체 기간 수집이 정리한다
-        conn.execute("""INSERT INTO price_adjustment_event (stock_id, event_date, ratio, method, source)
-                        VALUES (%s, '1999-01-04', 3, 'LS_ADJ_INFERRED', 'LS')""", (sid,))
-        run(conn, redis_client, ls_settings, fake, {"stock_codes": ["000050"], "from": "1985-01-04", "to": end})
-        events = stored(conn)
-    assert [d for d, _, _ in events] == [rows[40][0]]
-
-
-def test_mismatch_is_logged_once_per_stock(pool, clean_tables, redis_client, ls_settings, monkeypatch, caplog):
-    rows = series([10000] * 20 + [5000] * 20, {20: 0.5})
-    fake = FakeT8410Y({"000020": rows})
+def test_close_mismatch_keeps_base_empty_and_falls_back_to_rate(pool, clean_tables, redis_client, ls_settings,
+                                                               monkeypatch, caplog):
+    days = weekdays(date(1990, 1, 2), 5)
+    closes = [1000, 1000, 500, 500, 500]
+    t1305 = [t1305_row(d, c, b) for d, c, b in zip(days, closes, [1000, 1000, 500, 500, 500])]
+    t1305[2] = t1305_row(days[2], 999, 500)       # 이벤트 날 t1305 종가가 원주가와 다름 → 기준가 저장 안 함
+    fake = FakeT1305({"000040": t1305})
     monkeypatch.setattr(pa, "client_factory", lambda ctx: make_client(redis_client, ls_settings, fake))
     with pool.connection() as conn:
-        sid = insert_stock(conn, "000020")
-        # rate가 실제(0.5)와 다르게 -40% → rate를 쓰므로 이벤트 앞 20일이 LS와 어긋난다
-        insert_raw(conn, sid, rows, rates={rows[20][0]: "-40.00"})
+        sid = insert_stock(conn, "000040")
+        insert_raw(conn, sid, list(zip(days, closes)), rates={days[2]: "-50.00"})
         with caplog.at_level(logging.WARNING, logger="finminer_collector.price_adjustment"):
-            run(conn, redis_client, ls_settings, fake,
-                {"stock_codes": ["000020"], "from": "1985-01-04", "to": rows[-1][0].isoformat()})
-    events = [r.event for r in caplog.records]
-    assert events.count("adjust_rate_mismatch") == 1 and events.count("adjust_mismatch") == 1
-    mismatch = next(r for r in caplog.records if r.event == "adjust_mismatch")
-    assert mismatch.count == 20 and mismatch.max_diff == pytest.approx(1000.0)
+            run(conn, redis_client, ls_settings, {"stock_codes": ["000040"], "from": "1985-01-04", "to": "1990-12-31"})
+        base = conn.execute("SELECT base_price FROM daily_price WHERE trade_date = %s", (days[2],)).fetchone()[0]
+        events = conn.execute("SELECT event_date, ratio, method FROM price_adjustment_event").fetchall()
+    assert base is None
+    assert events == [(days[2], Decimal("0.5000000000"), "LS_RATE")]
+    assert [r.event for r in caplog.records] == ["base_close_mismatch"]
+
+
+def test_rerun_replaces_events_in_range_only(pool, clean_tables, redis_client, ls_settings, monkeypatch):
+    days, closes, bases = kakao_like()
+    fake = FakeT1305({"035720": [t1305_row(d, c, b) for d, c, b in zip(days, closes, bases)]})
+    monkeypatch.setattr(pa, "client_factory", lambda ctx: make_client(redis_client, ls_settings, fake))
+    with pool.connection() as conn:
+        sid = insert_stock(conn, "035720")
+        insert_raw(conn, sid, list(zip(days, closes)))
+        conn.execute("""INSERT INTO price_adjustment_event (stock_id, event_date, ratio, method, source)
+                        VALUES (%s, %s, 3, 'LS_RATE', 'LS'), (%s, '1999-01-04', 3, 'LS_RATE', 'LS')""", (sid, days[5], sid))
+        # 매일 수집처럼 짧은 구간: 구간 첫날의 전일 종가는 구간 앞에서 읽는다
+        run(conn, redis_client, ls_settings,
+            {"stock_codes": ["035720"], "from": days[5].isoformat(), "to": days[-1].isoformat()})
+        events = conn.execute("SELECT event_date FROM price_adjustment_event ORDER BY 1").fetchall()
+    assert [d for (d,) in events] == [date(1999, 1, 4), days[10], days[20]]   # 구간 밖은 그대로, 구간 안 가짜는 지워짐
+
+
+def test_failure_is_recorded(pool, clean_tables, redis_client, ls_settings, monkeypatch):
+    fake = FakeT1305({}, fail_codes={"000660"})
+    monkeypatch.setattr(pa, "client_factory", lambda ctx: make_client(redis_client, ls_settings, fake))
+    with pool.connection() as conn:
+        insert_stock(conn, "000660")
+        result = run(conn, redis_client, ls_settings, {"stock_codes": ["000660"], "from": "2026-01-02", "to": "2026-01-30"})
+        failures = conn.execute("SELECT target_key, tr_id FROM collection_failure").fetchall()
+    assert (result.total_count, result.success_count) == (1, 0)
+    assert failures == [("000660", "t1305")]

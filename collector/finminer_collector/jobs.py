@@ -1,6 +1,6 @@
 """작업 종류 → 핸들러 등록.
 
-실제 수집 작업은 각 이슈에서 추가한다: 종목 마스터(#13, ls.stock_master), 투자자별 순매수(#27, ls.investor_flow), 일봉(#14, ls.daily_price), 수정주가 계수(#20, ls.price_adjustment), 거래일 캘린더(#12), DART(#16·#17) ...
+실제 수집 작업은 각 이슈에서 추가한다: 종목 마스터(#13, ls.stock_master), 투자자별 순매수(#27, ls.investor_flow), 일봉(#14, ls.daily_price), 기준가·수정주가 계수(#20, ls.price_adjustment), 거래일 캘린더(#12), DART(#16·#17) ...
 """
 
 from .jobqueue import Handler

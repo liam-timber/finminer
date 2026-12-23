@@ -5,7 +5,7 @@
 - 응답은 최근 구간부터 500일씩. OutBlock.cts_date를 다음 요청에 넣고 tr_cont=Y로 이어 받는다.
 - LS 일봉은 1985-01-04부터 있다 (실측 005930). 그 이후 상장 종목은 첫 거래일 = 상장일로 보고
   stock.listed_date가 비어 있으면 채운다. 1985년 이전부터 상장된 종목은 상장일을 알 수 없어 비워 둔다.
-- 원본(받은 그대로) 저장. 수정주가는 #20에서 ls_jongchk(수정구분)·ls_rate(수정비율)·ls_pricechk로 계산한다.
+- 원본(받은 그대로) 저장. 수정주가 계수는 #20 ls.price_adjustment가 t1305 기준가(base_price)로 만든다 (없으면 ls_rate).
 - OHLC가 앞뒤가 안 맞는 날(저가 > 시가 등)은 저장은 하고 종목마다 한 줄로 요약해 경고한다.
 - 상장폐지 종목은 LS가 주지 않는다 (실측 한진해운 117930: "해당자료가 없습니다"). 폐지 종목은 다른 출처 필요 (#53).
 
@@ -99,10 +99,8 @@ def parse_rows(rows: Sequence[dict[str, Any]]) -> list[Bar]:
     return bars
 
 
-def fetch_range(client: LsClient, stock_code: str, start: date, end: date, *, sujung: str = "N") -> list[Bar]:
-    """start~end(포함) 일봉, 날짜 오름차순. sujung=N 원주가(저장용), Y = LS 수정주가(수정 계수 추출용, #20)."""
-    if sujung not in ("N", "Y"):
-        raise ValueError(f"sujung은 N 또는 Y: {sujung}")
+def fetch_range(client: LsClient, stock_code: str, start: date, end: date) -> list[Bar]:
+    """start~end(포함) 원주가 일봉, 날짜 오름차순."""
     def next_block(block: dict[str, Any], response: LsResponse) -> dict[str, Any]:
         cts = (response.body.get("t8410OutBlock") or {}).get("cts_date", "")
         return {"t8410InBlock": {**block["t8410InBlock"], "cts_date": cts}}
@@ -110,7 +108,7 @@ def fetch_range(client: LsClient, stock_code: str, start: date, end: date, *, su
     first = {"t8410InBlock": {
         "shcode": stock_code, "gubun": "2", "qrycnt": PAGE_SIZE,
         "sdate": start.strftime("%Y%m%d"), "edate": end.strftime("%Y%m%d"),
-        "cts_date": "", "comp_yn": "N", "sujung": sujung,
+        "cts_date": "", "comp_yn": "N", "sujung": "N",
     }}
     bars: dict[date, Bar] = {}
     for response in client.paginate(TR_CD, first, next_in_block=next_block):
