@@ -3,9 +3,14 @@
 #         pulumi config set alertChannelId <알림 채널 숫자 ID>
 #         pulumi config set webDomain <웹 주소, 예: finminer.example.com>
 #         pulumi config set --path 'iapMembers[0]' user:<허용할 Google 계정>
+#         pulumi config set iapClientId <OAuth 클라이언트 ID>
+#         pulumi config set --secret iapClientSecret   (값은 프롬프트로 입력, 셸 기록에 남지 않게)
 config:
   gcp:project: your-gcp-project-id
   finminer-infra:alertChannelId: "0000000000000000000"
   finminer-infra:webDomain: finminer.example.com
   finminer-infra:iapMembers:
     - user:you@example.com
+  finminer-infra:iapClientId: 000000000000-xxxx.apps.googleusercontent.com
+  finminer-infra:iapClientSecret:
+    secure: <pulumi config set --secret 이 넣는 암호문>
