@@ -122,6 +122,88 @@ services:
         condition: service_healthy
     command: ['migrate']
 
+  # ── 웹·API (#109). profile app: api·web·gateway ──
+  # 외부 접속: GCP HTTPS 로드밸런서(IAP, 허용한 Google 계정만) → VM:8088(gateway) → web / api. infra/ Pulumi
+  # VM에는 외부 IP가 없고, 방화벽은 Google 로드밸런서·헬스체크 대역만 8088 허용. 같은 출처라 CORS 불필요
+  # 증권사 시세 재배포 방지: 약관 확인 전까지 IAP로 본인만
+
+  # API (Spring Boot, prod 프로필). 조회만 하므로 읽기 전용 DB 계정(API_DB_USER)
+  api:
+    build: './api'
+    image: 'finminer-api:local'
+    profiles: ['app']
+    labels:
+      org.springframework.boot.ignore: 'true'
+    env_file: ['.env']
+    environment:
+      - 'POSTGRES_HOST=postgres'
+      - 'POSTGRES_PORT=5432'
+      - 'REDIS_HOST=redis'
+      - 'REDIS_PORT=6379'
+      - 'SPRING_PROFILES_ACTIVE=prod'
+      - 'TZ=Asia/Seoul'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    read_only: true
+    tmpfs: ['/tmp']
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    mem_limit: '1536m'
+    stop_grace_period: 30s
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '20m'
+        max-file: '5'
+    restart: unless-stopped
+
+  # 화면 (finminer-web 저장소, 비공개). Dockerfile은 finminer-web에 있다.
+  # 계약: non-root, :8080에서 정적 파일 + SPA 라우팅, 특별한 권한 없음 (cap_drop ALL에서 동작)
+  web:
+    build: '${WEB_SRC_DIR:-../finminer-web}'
+    image: 'finminer-web:local'
+    profiles: ['app']
+    labels:
+      org.springframework.boot.ignore: 'true'
+    read_only: true
+    tmpfs: ['/tmp']
+    cap_drop: ['ALL']
+    security_opt: ['no-new-privileges:true']
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '10m'
+        max-file: '3'
+    restart: unless-stopped
+
+  # 앞단 (Caddy): /api·문서 → api, 그 밖 → web, /healthz. 보안 헤더.
+  # 바인드 주소: 로컬·기본은 127.0.0.1. 서버는 .env에 GATEWAY_BIND=0.0.0.0 (로드밸런서가 VM 내부 IP:8088로 옴.
+  # VM에 외부 IP가 없고 GCP 방화벽이 Google 대역만 허용하므로 인터넷에서 직접 닿지 않는다)
+  gateway:
+    image: 'caddy:2.10.2-alpine'
+    profiles: ['app']
+    labels:
+      org.springframework.boot.ignore: 'true'
+    volumes:
+      - './deploy/Caddyfile:/etc/caddy/Caddyfile:ro'
+    ports:
+      - '${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8088}:80'
+    depends_on: ['api', 'web']
+    read_only: true
+    tmpfs: ['/tmp', '/data', '/config']
+    cap_drop: ['ALL']
+    cap_add: ['NET_BIND_SERVICE']
+    security_opt: ['no-new-privileges:true']
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '10m'
+        max-file: '3'
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:

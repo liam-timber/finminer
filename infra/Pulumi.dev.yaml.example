@@ -1,6 +1,11 @@
 # Pulumi.dev.yaml 형식. 실제 파일은 git에서 제외된다 (공개 저장소).
 # 만들기: pulumi config set gcp:project <프로젝트 ID>
 #         pulumi config set alertChannelId <알림 채널 숫자 ID>
+#         pulumi config set webDomain <웹 주소, 예: finminer.example.com>
+#         pulumi config set --path 'iapMembers[0]' user:<허용할 Google 계정>
 config:
   gcp:project: your-gcp-project-id
   finminer-infra:alertChannelId: "0000000000000000000"
+  finminer-infra:webDomain: finminer.example.com
+  finminer-infra:iapMembers:
+    - user:you@example.com

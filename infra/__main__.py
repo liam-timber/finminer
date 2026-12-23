@@ -18,6 +18,9 @@ project = gcp_config.require("project")
 region = gcp_config.require("region")
 zone = gcp_config.require("zone")
 alert_channel_id = config.require("alertChannelId")
+# 웹 공개 (#109). 도메인·허용 계정은 개인 정보라 스택 설정(Pulumi.<stack>.yaml, git 제외)에만 둔다
+web_domain = config.require("webDomain")
+iap_members = config.require_object("iapMembers")  # 예: ["user:me@example.com"]
 
 protect = pulumi.ResourceOptions(protect=True)
 
@@ -55,7 +58,7 @@ subnet = gcp.compute.Subnetwork(
     opts=protect,
 )
 
-# 이 VPC의 유일한 인그레스 허용 규칙: IAP 대역에서 오는 SSH만
+# 인그레스 허용 규칙 1: IAP 대역에서 오는 SSH만 (규칙 2는 아래 웹 로드밸런서 헬스체크·프록시 대역)
 iap_ssh = gcp.compute.Firewall(
     "finminer-allow-iap-ssh",
     name="finminer-allow-iap-ssh",
@@ -414,5 +417,151 @@ gcp.monitoring.AlertPolicy(
     opts=protect,
 )
 
+# ───────────────────────── 웹 공개: HTTPS 로드밸런서 + IAP (#109) ─────────────────────────
+#
+# 브라우저 ─HTTPS─▶ 전역 외부 Application LB (고정 IP, Google 관리 인증서)
+#   ─ IAP (iapMembers만 통과) ─▶ 백엔드: VM finminer-dev:8088 (gateway, Caddy) ─▶ web / api
+# - VM에는 외부 IP가 없다. LB는 Google 내부망으로 VM 내부 IP:8088에 온다.
+# - 방화벽은 Google LB 프록시·헬스체크 대역(130.211.0.0/22, 35.191.0.0/16)에서 8088만 허용.
+# - 증권사 시세 재배포 방지: 약관 확인 전까지 IAP로 본인만 (CLAUDE.md 외부 데이터·약관).
+# - 비용: 전달 규칙 시간당 과금이라 VM이 꺼져 있어도 24시간 나간다 (월 약 $18~, 확인 필요).
+#   VM이 꺼진 시간(평일 21:30~06:00, 주말)에는 헬스체크 실패로 502.
+
+iap_api = gcp.projects.Service(
+    "iap-api",
+    project=project,
+    service="iap.googleapis.com",
+    disable_on_destroy=False,
+    opts=protect,
+)
+
+web_ip = gcp.compute.GlobalAddress(
+    "finminer-web-ip",
+    name="finminer-web-ip",
+    description="finminer 웹 로드밸런서 고정 IP (DNS A 레코드가 가리킴)",
+    opts=protect,
+)
+
+lb_health_check_fw = gcp.compute.Firewall(
+    "finminer-allow-lb-gateway",
+    name="finminer-allow-lb-gateway",
+    description="Google 로드밸런서 프록시·헬스체크 → gateway(8088)만 허용",
+    network=vpc.self_link,
+    direction="INGRESS",
+    source_ranges=["130.211.0.0/22", "35.191.0.0/16"],
+    target_tags=["finminer"],
+    allows=[{"protocol": "tcp", "ports": ["8088"]}],
+    deletion_policy="DELETE",
+    opts=protect,
+)
+
+web_group = gcp.compute.InstanceGroup(
+    "finminer-web-group",
+    name="finminer-web-group",
+    description="웹 로드밸런서 백엔드 (VM 1대)",
+    zone=zone,
+    network=vpc.self_link,
+    instances=[vm.self_link],
+    named_ports=[{"name": "http", "port": 8088}],
+    opts=protect,
+)
+
+web_health_check = gcp.compute.HealthCheck(
+    "finminer-web-health",
+    name="finminer-web-health",
+    description="gateway /healthz",
+    check_interval_sec=10,
+    timeout_sec=5,
+    healthy_threshold=2,
+    unhealthy_threshold=3,
+    http_health_check={"port": 8088, "request_path": "/healthz"},
+    log_config={"enable": False},
+    opts=protect,
+)
+
+web_backend = gcp.compute.BackendService(
+    "finminer-web-backend",
+    name="finminer-web-backend",
+    description="finminer gateway (IAP)",
+    load_balancing_scheme="EXTERNAL_MANAGED",
+    protocol="HTTP",
+    port_name="http",
+    timeout_sec=30,
+    health_checks=web_health_check.id,
+    backends=[{"group": web_group.self_link, "balancing_mode": "UTILIZATION", "capacity_scaler": 1.0}],
+    iap={"enabled": True},
+    log_config={"enable": True, "sample_rate": 1.0},
+    opts=protected(depends_on=[iap_api]),
+)
+
+# IAP 통과 권한: 이 백엔드에만 (프로젝트 전체 X)
+for i, member in enumerate(iap_members):
+    gcp.iap.WebBackendServiceIamMember(
+        f"finminer-web-iap-{i}",
+        project=project,
+        web_backend_service=web_backend.name,
+        role="roles/iap.httpsResourceAccessor",
+        member=member,
+        opts=protect,
+    )
+
+web_cert = gcp.compute.ManagedSslCertificate(
+    "finminer-web-cert",
+    name="finminer-web-cert",
+    managed={"domains": [web_domain]},
+    opts=protect,
+)
+
+web_url_map = gcp.compute.URLMap(
+    "finminer-web-urlmap",
+    name="finminer-web-urlmap",
+    default_service=web_backend.id,
+    opts=protect,
+)
+
+web_https_proxy = gcp.compute.TargetHttpsProxy(
+    "finminer-web-https-proxy",
+    name="finminer-web-https-proxy",
+    url_map=web_url_map.id,
+    ssl_certificates=[web_cert.id],
+    opts=protect,
+)
+
+gcp.compute.GlobalForwardingRule(
+    "finminer-web-https",
+    name="finminer-web-https",
+    load_balancing_scheme="EXTERNAL_MANAGED",
+    ip_address=web_ip.address,
+    port_range="443",
+    target=web_https_proxy.id,
+    opts=protect,
+)
+
+# http:// → https:// 리다이렉트
+web_redirect_map = gcp.compute.URLMap(
+    "finminer-web-redirect",
+    name="finminer-web-redirect",
+    default_url_redirect={"https_redirect": True, "strip_query": False, "redirect_response_code": "MOVED_PERMANENTLY_DEFAULT"},
+    opts=protect,
+)
+
+web_http_proxy = gcp.compute.TargetHttpProxy(
+    "finminer-web-http-proxy",
+    name="finminer-web-http-proxy",
+    url_map=web_redirect_map.id,
+    opts=protect,
+)
+
+gcp.compute.GlobalForwardingRule(
+    "finminer-web-http",
+    name="finminer-web-http",
+    load_balancing_scheme="EXTERNAL_MANAGED",
+    ip_address=web_ip.address,
+    port_range="80",
+    target=web_http_proxy.id,
+    opts=protect,
+)
+
 pulumi.export("vm_name", vm.name)
 pulumi.export("egress_ip", egress_ip.address)
+pulumi.export("web_ip", web_ip.address)
