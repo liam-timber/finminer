@@ -43,7 +43,7 @@ class StockApiTests {
 
     @AfterEach
     fun clean() {
-        jdbc.execute("TRUNCATE daily_price, stock, company RESTART IDENTITY CASCADE")
+        jdbc.execute("TRUNCATE daily_investor_flow, daily_price, stock, company RESTART IDENTITY CASCADE")
         index.refresh()
     }
 
@@ -217,6 +217,72 @@ class StockApiTests {
         assertThat(env.getProperty("server.compression.enabled")).isEqualTo("true")
     }
 
+    // ── 투자자 수급 (#104) ────────────────────────────
+
+    private val flowColumns = listOf(
+        "private_equity", "financial_investment", "insurance", "investment_trust", "bank", "other_financial",
+        "pension_fund", "other_corporation", "individual", "registered_foreign", "unregistered_foreign", "state",
+        "institution_total", "foreign_total", "other_total",
+    )
+
+    /** 순매수량만 넣는다 (단가는 NULL). 빠진 투자자는 0 */
+    private fun insertFlow(code: String, date: LocalDate, net: Map<String, Long>) {
+        val id = jdbc.queryForObject("SELECT id FROM stock WHERE stock_code = ? AND delisted_date IS NULL", Int::class.java, code)!!
+        val cols = flowColumns.joinToString(", ") { "${it}_net" }
+        val marks = flowColumns.joinToString(", ") { "?" }
+        jdbc.update(
+            "INSERT INTO daily_investor_flow (stock_id, trade_date, $cols, source) VALUES (?, ?, $marks, 'LS')",
+            id, date, *flowColumns.map { net[it] ?: 0L }.toTypedArray(),
+        )
+    }
+
+    @Test
+    fun `기관은 세부 7개 합이고 LS 기관계(국가 포함)를 쓰지 않는다`() {
+        // 2018-11 이전 LS 형태: 기관계 = 세부 합 3,000 + 국가 500 = 3,500 (국가가 기관계와 기타계에 이중 집계)
+        insertFlow("005930", LocalDate.of(2026, 12, 22), mapOf(
+            "financial_investment" to 1_000, "insurance" to 500, "investment_trust" to 400, "private_equity" to 300,
+            "bank" to 200, "other_financial" to 100, "pension_fund" to 500,
+            "state" to 500, "institution_total" to 3_500,
+            "individual" to -2_000, "registered_foreign" to -1_200, "unregistered_foreign" to -100,
+            "foreign_total" to -1_300, "other_corporation" to -200, "other_total" to 300,
+        ))
+        val result = mvc.get().uri("/api/stocks/005930/investor-flow?from=2026-12-22&to=2026-12-22").exchange()
+        assertThat(result).hasStatusOk()
+        val json = assertThat(result).bodyJson()
+        json.extractingPath("$.unit").isEqualTo("SHARES")
+        json.extractingPath("$.days[0].status").isEqualTo("OK")
+        json.extractingPath("$.days[0].institution").isEqualTo(3_000)        // 3,500 아님
+        json.extractingPath("$.days[0].state").isEqualTo(500)
+        json.extractingPath("$.days[0].foreign").isEqualTo(-1_300)
+        json.extractingPath("$.days[0].individual").isEqualTo(-2_000)
+        json.extractingPath("$.days[0].institutionDetail.pensionFund").isEqualTo(500)
+    }
+
+    @Test
+    fun `수급이 없는 날은 0이 아니라 상태로 표시`() {
+        val halted = LocalDate.of(2026, 1, 6)
+        insertBars("005930", listOf(LocalDate.of(2026, 1, 5), halted), noTradeDay = halted)
+        insertFlow("005930", LocalDate.of(2026, 12, 22), mapOf("individual" to 10, "foreign_total" to -10))
+        // 2026-01-05: 거래 있음·수급 없음 → MISSING, 01-06: 거래량 0 → NO_TRADE, 12-19: 수급 없음 → MISSING, 12-22: OK
+        val result = mvc.get().uri("/api/stocks/005930/investor-flow?from=2026-01-01&to=2026-12-31").exchange()
+        assertThat(result).hasStatusOk()
+        val json = assertThat(result).bodyJson()
+        json.extractingPath("$.days[*].date").isEqualTo(listOf("2026-01-05", "2026-01-06", "2026-12-19", "2026-12-22"))
+        json.extractingPath("$.days[*].status").isEqualTo(listOf("MISSING", "NO_TRADE", "MISSING", "OK"))
+        json.extractingPath("$.days[0].individual").isNull()
+        json.extractingPath("$.days[3].individual").isEqualTo(10)
+    }
+
+    @Test
+    fun `수급 기본 기간은 최근 거래일까지 1년, 오류는 404·400`() {
+        insertBars("005930", listOf(LocalDate.of(2025, 12, 1)))
+        val result = mvc.get().uri("/api/stocks/005930/investor-flow").exchange()
+        assertThat(result).hasStatusOk()
+        assertThat(result).bodyJson().extractingPath("$.days[*].date").isEqualTo(listOf("2026-12-19", "2026-12-22"))
+        assertThat(mvc.get().uri("/api/stocks/999999/investor-flow")).hasStatus(HttpStatus.NOT_FOUND)
+        assertThat(mvc.get().uri("/api/stocks/005930/investor-flow?from=2026-12-22&to=2026-01-01")).hasStatus(HttpStatus.BAD_REQUEST)
+    }
+
     // ── CORS·OpenAPI (#100) ───────────────────────────
 
     @Test
@@ -239,7 +305,8 @@ class StockApiTests {
         assertThat(result).hasStatusOk()
         val body = result.response.contentAsString
         assertThat(body).contains("/api/stocks/search", "/api/stocks/{code}", "/api/stocks/{code}/daily",
-            "StockSearchResponse", "StockDetail", "DailyBarsResponse")
+            "/api/stocks/{code}/investor-flow", "StockSearchResponse", "StockDetail", "DailyBarsResponse",
+            "InvestorFlowResponse", "NO_TRADE", "MISSING")
         assertThat(body).doesNotContain("/actuator")
     }
 }
