@@ -26,6 +26,9 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-validation")
 	implementation("org.springframework.boot:spring-boot-starter-webmvc")
 	implementation("org.flywaydb:flyway-database-postgresql")
+	// OpenAPI 명세(/v3/api-docs)와 Swagger UI. 프론트(finminer-web)는 이 명세로 API 클라이언트를 생성한다 (#100).
+	// 3.2.0 = Spring Boot 4.1.x 기반 빌드
+	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.0")
 	implementation("org.jetbrains.kotlin:kotlin-reflect")
 	implementation("tools.jackson.module:jackson-module-kotlin")
 	developmentOnly("org.springframework.boot:spring-boot-docker-compose")
