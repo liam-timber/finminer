@@ -38,7 +38,8 @@ class Settings(BaseSettings):
     log_dir: str | None = None
 
     # 작업 큐
-    job_stream: str = "job:collect"
+    job_stream: str = "job:collect"            # 우선: 매일·예약·재수집 (#123)
+    job_backfill_stream: str = "job:backfill"  # 종목별 백필. 우선 큐가 비었을 때만 처리
     job_group: str = "collectors"
     # 스트림 보관 한도 (처리한 작업도 이만큼 남는다). 전 종목 × 여러 작업 백필(약 5,500개)이 들어가게
     job_stream_maxlen: int = 50_000

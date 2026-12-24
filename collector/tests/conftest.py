@@ -49,6 +49,7 @@ def settings(pg_container, redis_container) -> Settings:
         redis_port=int(redis_container.get_exposed_port(6379)),
         redis_password="",
         job_stream="job:test",
+        job_backfill_stream="job:test:backfill",
         job_max_attempts=2,
         job_claim_idle_ms=100,
     )

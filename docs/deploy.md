@@ -58,7 +58,8 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
      ```
      - t1305(기간별주가) 전 기간으로 기준가(`daily_price.base_price`)를 채우고 이벤트를 만든다. 초당 1건, 페이지 수가 일봉 백필과 같아 약 10시간 (t1305 한 번에 500일을 주는지 확인 필요)
      - t1305는 t8410·t1717과 호출 한도 버킷이 따로라, 다른 수집과 겹쳐도 서로 느려지지 않는다
-     - 큐는 먼저 넣은 순서라, 끝나기 전에 18:30 매일 수집을 넣으면 그 뒤로 밀린다 → 아침(07:40)에 넣거나 긴 백필처럼 VM 종료 일정을 잠시 뺀다
+     - 백필은 `job:backfill` 큐에 들어가고, 매일 수집(`job:collect`)이 언제나 먼저 처리된다 (#123). 18:30 수집이 밀리지 않으니 아무 때나 넣어도 된다
+     - VM 종료(21:30)에 걸리면 큐에 남아 다음 날 06:00에 이어서 돈다
      - 결과: `price_adjustment_event` (BASE_PRICE: 기준가 / 전일 종가, 기준가가 없는 날만 LS_RATE). 검증 로그: `base_close_mismatch`(t1305 종가 ≠ 원주가), `adjust_rate_mismatch`(기준가 비율 ≠ LS rate), `adjust_summary`
 
 5. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)

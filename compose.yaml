@@ -60,9 +60,10 @@ services:
     build: './collector'
     image: 'finminer-collector:local'
     profiles: ['collector']
-    # 워커 2개: TR마다 호출 한도 버킷이 따로라 t1717·t8410 작업을 동시에 처리할 수 있다 (#14).
+    # 워커 3개: TR마다 호출 한도 버킷이 따로라 다른 TR 작업을 동시에 처리할 수 있다 (#14).
+    # 매일 수집(t8410·t1717)이 워커 2개를 쓰는 동안에도 백필(예: t1305)이 나머지 하나로 계속 돈다 (#123).
     # 같은 TR 작업끼리는 Redis 버킷을 함께 써서 워커 수와 상관없이 초당 한도를 넘지 않는다
-    scale: 2
+    scale: 3
     labels:
       org.springframework.boot.ignore: 'true'
     env_file: ['.env']
