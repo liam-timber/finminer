@@ -72,6 +72,55 @@ class StockApiTests {
         return (assertThat(result).bodyJson().extractingPath("$.items[*].code").actual() as List<String>)
     }
 
+    // ── 전 종목 목록 (#118) ─────────────────────────────
+
+    private fun page(uri: String): Pair<Int, List<String>> {
+        val result = mvc.get().uri(uri).exchange()
+        assertThat(result).hasStatusOk()
+        val json = assertThat(result).bodyJson()
+        @Suppress("UNCHECKED_CAST")
+        val items = json.extractingPath("$.items[*].code").actual() as List<String>
+        val total = (json.extractingPath("$.total").actual() as Number).toInt()
+        return total to items
+    }
+
+    @Test
+    fun `목록은 거래대금 큰 순, 같으면 코드 순이고 페이지끼리 겹치거나 빠지지 않는다`() {
+        stock("000080", "같은거래대금", "KOSPI", "COMMON", tradingValueMil = 500_000)   // 006400과 같음 → 코드 순
+        stock("000300", "거래없음나", "KOSDAQ", "COMMON")                             // 거래대금 없음 → 맨 뒤, 코드 순
+        stock("000100", "거래없음가", "KOSDAQ", "COMMON")
+        index.refresh()
+
+        val all = listOf("005935", "005930", "000660", "000080", "006400", "009150", "0001A0", "000100", "000300")
+        assertThat(page("/api/stocks?size=100")).isEqualTo(9 to all)        // 상장폐지(123456)는 빠짐
+        val pages = (1..4).map { page("/api/stocks?page=$it&size=3") }
+        assertThat(pages.map { it.first }).containsOnly(9)
+        assertThat(pages.flatMap { it.second }).isEqualTo(all)            // 겹치거나 빠지지 않음
+        assertThat(pages[3].second).isEmpty()                             // 마지막 뒤: 빈 배열, total 그대로
+
+        val first = assertThat(mvc.get().uri("/api/stocks").exchange()).bodyJson()   // 기본 page 1, size 20
+        first.extractingPath("$.page").isEqualTo(1)
+        first.extractingPath("$.size").isEqualTo(20)
+        first.extractingPath("$.items[0]").isEqualTo(
+            mapOf("code" to "005935", "name" to "삼성전자우", "market" to "KOSPI", "stockType" to "PREFERRED"))
+    }
+
+    @Test
+    fun `거래대금 없는 종목이 섞여도 검색 정렬이 깨지지 않는다`() {
+        stock("000990", "삼성테스트", "KOSPI", "COMMON")   // 거래대금 없음 (Long과 Int를 섞어 비교하면 ClassCastException)
+        index.refresh()
+        assertThat(codes("삼성")).endsWith("000990")
+    }
+
+    @Test
+    fun `목록 page·size 범위 밖은 400`() {
+        for (q in listOf("page=0", "page=-1", "size=0", "size=101", "page=abc")) {
+            assertThat(mvc.get().uri("/api/stocks?$q")).hasStatus(HttpStatus.BAD_REQUEST)
+        }
+        assertThat(mvc.get().uri("/api/stocks?size=100")).hasStatusOk()
+        assertThat(page("/api/stocks?page=2147483647&size=100")).isEqualTo(6 to emptyList<String>())   // 큰 page도 오버플로 없이 빈 페이지
+    }
+
     // ── 검색 ──────────────────────────────────────────
 
     @Test
@@ -339,7 +388,7 @@ class StockApiTests {
         val result = mvc.get().uri("/v3/api-docs").exchange()
         assertThat(result).hasStatusOk()
         val body = result.response.contentAsString
-        assertThat(body).contains("/api/stocks/search", "/api/stocks/{code}", "/api/stocks/{code}/daily",
+        assertThat(body).contains("\"/api/stocks\"", "/api/stocks/search", "/api/stocks/{code}", "/api/stocks/{code}/daily",
             "/api/stocks/{code}/investor-flow", "StockSearchResponse", "StockDetail", "DailyBarsResponse",
             "InvestorFlowResponse", "NO_TRADE", "MISSING")
         assertThat(body).doesNotContain("/actuator")
