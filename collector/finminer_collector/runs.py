@@ -36,11 +36,13 @@ def finish_run(
 ) -> None:
     if status not in ("SUCCESS", "FAILED"):
         raise ValueError(status)
+    # now()는 트랜잭션 시작 시각이라, 작업 내내 열려 있던 트랜잭션에서 쓰면 시작 직후 시각이 들어간다
+    # (소요 시간이 0.00x초로 찍히던 원인). 실제 끝난 시각은 clock_timestamp()
     with conn.cursor() as cur:
         cur.execute(
             """
             UPDATE collection_run
-            SET status = %s, total_count = %s, success_count = %s, error_message = %s, finished_at = now()
+            SET status = %s, total_count = %s, success_count = %s, error_message = %s, finished_at = clock_timestamp()
             WHERE id = %s
             """,
             (status, total_count, success_count, error_message, run_id),
@@ -74,7 +76,7 @@ def resolve_failures(conn: psycopg.Connection, failure_ids: list[int]) -> None:
     if not failure_ids:
         return
     with conn.cursor() as cur:
-        cur.execute("UPDATE collection_failure SET resolved_at = now() WHERE id = ANY(%s) AND resolved_at IS NULL",
+        cur.execute("UPDATE collection_failure SET resolved_at = clock_timestamp() WHERE id = ANY(%s) AND resolved_at IS NULL",
                     (failure_ids,))
 
 

@@ -8,6 +8,9 @@
 - 데이터 저장과 실행 기록(SUCCESS)은 같은 트랜잭션이다. 실패하면 그 작업의 데이터는 롤백된다.
 - 실패 재수집 작업(#84)이 넣은 작업은 params["_retry_failures"] = {대상: [collection_failure id]}를 가진다.
   대상 "*"는 작업 전체. 성공하면 그 실패를 해결 처리하고, 또 실패하면 새 행 대신 원래 행의 retry_count를 올린다.
+- 이어서 할 작업: params["then"] = [작업 종류, ...]. 작업이 성공해 데이터가 커밋된 뒤에 같은 params(then·재수집 표시 제외)와
+  target_date로 그 작업들을 넣는다. 예: 일봉(ls.daily_price)이 끝난 뒤 수정주가 계수(ls.price_adjustment, #20).
+  이어진 작업에는 then이 없어 다시 잇지 않는다. 실패해 포기한 작업은 잇지 않는다.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ WORKER_BLOCK_MS = 5000
 REDIS_SOCKET_TIMEOUT_SEC = 30
 REDIS_ERROR_MAX_BACKOFF_SEC = 30
 RETRY_FAILURES_PARAM = "_retry_failures"
+THEN_PARAM = "then"
 WHOLE_JOB = "*"
 
 # 만기가 된 지연 작업을 스트림으로 옮긴다. 꺼내기와 넣기를 한 번에 해서 중간에 작업이 사라지지 않게 한다.
@@ -301,8 +305,23 @@ class Worker:
                 "total_count": result.total_count, "success_count": result.success_count})
         except Exception as e:  # noqa: BLE001 - 핸들러 오류는 전부 재시도 대상
             self._on_error(job, run_id, e, started)
+        else:
+            self._enqueue_follow_ups(job)  # 커밋 뒤: 이어진 작업이 이 작업의 데이터를 읽을 수 있게
         finally:
             self._ack(message_id)
+
+    def _enqueue_follow_ups(self, job: Job) -> None:
+        follow_ups = job.params.get(THEN_PARAM) or []
+        if isinstance(follow_ups, str):
+            follow_ups = [follow_ups]
+        params = {k: v for k, v in job.params.items() if k not in (THEN_PARAM, RETRY_FAILURES_PARAM)}
+        for job_type in follow_ups:
+            if job_type not in self.handlers:
+                log.error("이어서 할 작업이 등록되지 않음: %s (%s 뒤)", job_type, job.type,
+                          extra={"event": "follow_up_unknown", "kind": job_type})
+                continue
+            self.queue.enqueue(Job(type=job_type, params=params, target_date=job.target_date))
+            log.info("이어서 넣음 %s (%s 뒤)", job_type, job.type, extra={"event": "follow_up_enqueued", "kind": job_type})
 
     def _on_error(self, job: Job, run_id: int | None, error: Exception, started: float) -> None:
         message = _truncate(f"{type(error).__name__}: {error}")

@@ -150,3 +150,36 @@ def test_worker_survives_redis_errors_and_keeps_running(settings, pool):
     assert len(calls) == 4
     assert sleeps == [1, 2, 4]  # 지수 백오프
     client.close()
+
+
+def test_follow_up_is_enqueued_after_success_only(redis_client, settings, pool):
+    """일봉이 끝나면 수정주가 계수를 잇는 것처럼 (#20): 성공·커밋 뒤에 같은 params로, then은 빼고."""
+    queue, worker = _worker(redis_client, settings, pool, {
+        "demo.calendar": demo_calendar, "demo.fail": always_fails, "demo.next": demo_calendar})
+    queue.enqueue(Job(type="demo.calendar", target_date="2026-12-28",
+                      params={"dates": ["2026-12-28"], "then": ["demo.next", "demo.unknown"], "_retry_failures": {"*": [1]}}))
+    queue.enqueue(Job(type="demo.fail", params={"target_key": "x", "then": ["demo.next"]}))
+    worker.run_once(block_ms=100)
+
+    jobs = [Job.from_json(f["job"]) for _, f in redis_client.xrange(settings.job_stream)]
+    follow = [j for j in jobs if j.type == "demo.next"]
+    assert len(follow) == 1                                   # 실패한 작업은 잇지 않음, 등록 안 된 종류는 건너뜀
+    assert follow[0].params == {"dates": ["2026-12-28"]} and follow[0].target_date == "2026-12-28"
+
+    worker.run_once(block_ms=100)                             # 이어진 작업은 then이 없어 다시 잇지 않는다
+    after = [Job.from_json(f["job"]) for _, f in redis_client.xrange(settings.job_stream)]
+    assert sum(j.type == "demo.next" for j in after) == 1
+
+
+def test_run_record_duration_is_real(redis_client, settings, pool):
+    """finished_at은 실제 끝난 시각 (now()는 트랜잭션 시작 시각이라 소요 시간이 0으로 찍혔다)."""
+    def slow(ctx, params):
+        time.sleep(0.3)
+        return JobResult(total_count=1, success_count=1)
+
+    queue, worker = _worker(redis_client, settings, pool, {"demo.slow": slow})
+    queue.enqueue(Job(type="demo.slow"))
+    worker.run_once(block_ms=100)
+    with pool.connection() as conn:
+        took = conn.execute("SELECT extract(epoch FROM finished_at - started_at) FROM collection_run").fetchone()[0]
+    assert float(took) >= 0.3
