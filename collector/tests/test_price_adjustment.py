@@ -51,8 +51,8 @@ def test_parse_signs_change_and_skips_empty_close():
     assert pa.signed_change("4", "-300") == -300   # 부호가 붙어 와도 sign 기준
 
 
-def price(d, close, base=None, rate=None):
-    return pa.PriceRow(d, close, base, 0 if rate is None else 1, None if rate is None else Decimal(rate))
+def price(d, close, base=None, rate=None, volume=1000):
+    return pa.PriceRow(d, close, base, 0 if rate is None else 1, None if rate is None else Decimal(rate), volume)
 
 
 def test_base_price_event_is_exact_and_rate_fills_gaps():
@@ -104,6 +104,16 @@ def test_unflagged_base_difference_only_counts_before_nxt():
     assert [(e.event_date, e.method, e.ratio) for e in decision.events] == [
         (old[2], "BASE_PRICE", Decimal("2.0000000000")), (new[3], "LS_RATE", Decimal("0.2000000000"))]
     assert decision.ignored == [new[1], new[2]]
+
+
+def test_no_trade_day_base_difference_is_ignored():
+    """실측 000050 2003-01-06: 거래량 0, 종가 25,650(기세), t1305 전일대비 0 → 기준가 25,650 ≠ 전일 25,850."""
+    d = weekdays(date(2003, 1, 3), 3)
+    rows = [price(d[0], 25850, 25000), price(d[1], 25650, 25650, volume=0), price(d[2], 25200, 25650, volume=810)]
+    decision = pa.events_from(rows, d[1])
+    assert decision.events == [] and decision.ignored == [d[1]]
+    flagged = [price(d[0], 25850, 25850), price(d[1], 12825, 12925, "-50.00", volume=0)]   # 표시가 있으면 거래량 0이어도 rate와 맞춰 봄 (0.5 일치)
+    assert [e.method for e in pa.events_from(flagged, d[1]).events] == ["BASE_PRICE"]
 
 
 # ── 가짜 LS 서버 ────────────────────────────────────────
