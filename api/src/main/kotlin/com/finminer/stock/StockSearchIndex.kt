@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component
  * - 앱 기동 시 한 번, 그 뒤 30분마다 다시 만든다 (종목 마스터는 하루 한 번 07:30에 바뀐다).
  * - 정렬: 정확히 일치 → 앞부분 일치 → 중간 일치, 같은 순위는 최근 거래대금 순.
  *   (#21은 시가총액 순이지만 시가총액 데이터가 아직 없다. 생기면 바꾼다)
+ * - 전 종목 목록(#118)도 같은 목록을 쓴다: 최근 거래대금 큰 순, 같으면 종목코드 순으로 미리 정렬해 둔다.
  */
 @Component
 class StockSearchIndex(private val jdbc: JdbcClient) {
@@ -27,6 +28,7 @@ class StockSearchIndex(private val jdbc: JdbcClient) {
         val tradingValueMil: Long?,
     )
 
+    /** 최근 거래대금 큰 순(없으면 맨 뒤), 같으면 종목코드 순. 갱신할 때 통째로 바꿔 페이지끼리 기준이 섞이지 않는다 */
     @Volatile
     private var entries: List<Entry> = emptyList()
 
@@ -64,7 +66,7 @@ class StockSearchIndex(private val jdbc: JdbcClient) {
                 tradingValueMil = rs.getLong("trading_value_mil").takeUnless { rs.wasNull() },
             )
         }.list()
-        entries = loaded
+        entries = loaded.sortedWith(LIST_ORDER)
         log.info("종목 검색 목록 {}개", loaded.size)
     }
 
@@ -75,12 +77,23 @@ class StockSearchIndex(private val jdbc: JdbcClient) {
             .mapNotNull { e -> rank(e, q)?.let { it to e } }
             .sortedWith(
                 compareBy<Pair<Int, Entry>> { it.first }
-                    .thenByDescending { it.second.tradingValueMil ?: -1 }
+                    .thenByDescending { it.second.tradingValueMil ?: -1L }
                     .thenBy { it.second.summary.name },
             )
             .take(limit)
             .map { it.second.summary }
             .toList()
+    }
+
+    data class Page(val total: Int, val items: List<StockSummary>)
+
+    /** 전 종목 목록 한 페이지 (#118). page는 1부터. 마지막보다 뒤면 빈 목록, total은 그대로 */
+    fun page(page: Int, size: Int): Page {
+        val snapshot = entries
+        val from = (page - 1).toLong() * size
+        if (from >= snapshot.size) return Page(snapshot.size, emptyList())
+        val to = minOf(from + size, snapshot.size.toLong()).toInt()
+        return Page(snapshot.size, snapshot.subList(from.toInt(), to).map { it.summary })
     }
 
     /** 0: 정확히 일치, 1: 앞부분 일치, 2: 중간 일치, null: 안 맞음. 코드와 이름 중 더 좋은 쪽. */
@@ -98,5 +111,10 @@ class StockSearchIndex(private val jdbc: JdbcClient) {
             else -> 2
         }
         return listOfNotNull(byCode, byName).minOrNull()
+    }
+
+    private companion object {
+        val LIST_ORDER: Comparator<Entry> =
+            compareByDescending<Entry> { it.tradingValueMil ?: -1L }.thenBy { it.summary.code }
     }
 }

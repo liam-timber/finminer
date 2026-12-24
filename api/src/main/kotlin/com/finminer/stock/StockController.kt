@@ -18,7 +18,7 @@ import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
 import java.time.LocalDate
 
-/** 종목 검색·상세 (#21). 사용자 웹(finminer-web)이 쓴다. 계약은 OpenAPI 명세(/v3/api-docs). */
+/** 종목 목록(#118)·검색·상세 (#21). 사용자 웹(finminer-web)이 쓴다. 계약은 OpenAPI 명세(/v3/api-docs). */
 @Tag(name = "종목")
 @RestController
 @RequestMapping("/api/stocks")
@@ -28,6 +28,22 @@ class StockController(
     private val flows: InvestorFlowQueryRepository,
     private val adjustments: PriceAdjustmentRepository,
 ) {
+
+    @Operation(
+        summary = "전 종목 목록",
+        description = "상장 중인 종목 전체를 페이지로 (검색과 같은 목록, 30분마다 갱신). " +
+            "최근 거래대금 큰 순, 같으면 종목코드 순. 마지막보다 뒤 페이지는 items가 빈 배열이고 total은 그대로.",
+    )
+    @GetMapping
+    fun list(
+        @Parameter(description = "페이지 (1부터)")
+        @RequestParam(defaultValue = "1") @Min(1) page: Int,
+        @Parameter(description = "페이지 크기 (1~100)")
+        @RequestParam(defaultValue = "20") @Min(1) @Max(100) size: Int,
+    ): StockPageResponse {
+        val result = searchIndex.page(page, size)
+        return StockPageResponse(page = page, size = size, total = result.total, items = result.items)
+    }
 
     @Operation(
         summary = "종목 검색",

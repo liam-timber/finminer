@@ -20,6 +20,16 @@ data class StockSummary(
 
 data class StockSearchResponse(val items: List<StockSummary>)
 
+data class StockPageResponse(
+    /** 1부터 */
+    val page: Int,
+    val size: Int,
+    /** 상장 중 전체 종목 수 (페이지와 상관없이 같다) */
+    val total: Int,
+    /** 최근 거래대금 큰 순, 같으면 종목코드 순. 마지막보다 뒤 페이지면 빈 배열 */
+    val items: List<StockSummary>,
+)
+
 data class LatestPrice(
     val date: LocalDate,
     val open: Int?,
