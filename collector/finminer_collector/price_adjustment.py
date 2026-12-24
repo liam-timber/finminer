@@ -126,13 +126,14 @@ class PriceRow:
     base_price: int | None
     ls_jongchk: int | None
     ls_rate: Decimal | None
+    volume: int | None = None
 
 
 @dataclass(frozen=True)
 class Decision:
     events: list[Event]
     disagreements: list[tuple[date, str]]   # 기준가와 LS rate가 맞지 않은 날 (rate를 씀)
-    ignored: list[date]                     # LS 표시 없이 기준가만 다른 날 (NXT 개장 뒤라 이벤트로 쓰지 않음)
+    ignored: list[date]                     # LS 표시 없이 기준가만 다른 날 중 쓰지 않은 날 (NXT 개장 뒤, 거래량 0)
 
 
 def _rate_event(cur: PriceRow) -> Event:
@@ -148,6 +149,8 @@ def events_from(rows: Sequence[PriceRow], start: date) -> Decision:
     - LS 표시(jongchk·rate)가 없는데 기준가 ≠ 전일 종가: NXT 개장 전이면 이벤트(BASE_PRICE), 뒤면 무시.
       실측 (#20): t1305는 2026-09-15 이후 구간에서 전일대비가 KRX 전일 종가 기준이 아니라
       (통합 시세 기준으로 보임, 확인 필요) 거의 매일 기준가가 전일 종가와 다르다. 5종목 모두 같은 날부터.
+    - 거래량 0인 날(표시 없음)도 무시: 종가가 체결가가 아니라 기세인데 t1305 전일대비가 0이라
+      기준가 = 그날 종가 ≠ 전일 종가가 된다 (실측 000050 2003-01-06, 2003-02-24).
     - LS jongchk만 있고 rate가 없는 날은 기준가 비율.
     - 기준가가 없는 날: rate가 있으면 rate.
     """
@@ -177,7 +180,7 @@ def events_from(rows: Sequence[PriceRow], start: date) -> Decision:
             else:
                 events.append(_rate_event(cur))
                 disagreements.append((cur.trade_date, f"기준가 비율 {ratio} vs rate {cur.ls_rate}%"))
-        elif flagged or cur.trade_date < NXT_START:
+        elif flagged or (cur.trade_date < NXT_START and cur.volume != 0):
             events.append(base_event)
         else:
             ignored.append(cur.trade_date)
@@ -190,7 +193,7 @@ def load_prices(conn: psycopg.Connection, stock_ids: Sequence[int], start: date,
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT stock_id, trade_date, close_price, base_price, ls_jongchk, ls_rate FROM daily_price
+            SELECT stock_id, trade_date, close_price, base_price, ls_jongchk, ls_rate, volume FROM daily_price
             WHERE stock_id = ANY(%(ids)s) AND trade_date BETWEEN %(s)s AND %(e)s
             ORDER BY stock_id, trade_date
             """,
@@ -253,8 +256,8 @@ def process(conn: psycopg.Connection, client: LsClient, stock_code: str, start: 
                 mismatched.append((r.trade_date, r.close_price, got.close_price))
         save_base_prices(conn, stock_id, to_save)
         saved = dict(to_save)
-        rows = [PriceRow(r.trade_date, r.close_price, saved.get(r.trade_date, r.base_price), r.ls_jongchk, r.ls_rate)
-                for r in rows]
+        rows = [PriceRow(r.trade_date, r.close_price, saved.get(r.trade_date, r.base_price), r.ls_jongchk, r.ls_rate,
+                         r.volume) for r in rows]
 
         # 2) 이벤트 다시 만들기
         decision = events_from(rows, start)
@@ -262,7 +265,7 @@ def process(conn: psycopg.Connection, client: LsClient, stock_code: str, start: 
         save_events(conn, stock_id, start, end, events)
         ignored_total += len(decision.ignored)
         if decision.ignored:
-            log.info("t1305 %s: LS 표시 없이 기준가만 다른 날 %d일은 이벤트로 쓰지 않음 (NXT 개장 뒤, %s~%s)", stock_code,
+            log.info("t1305 %s: LS 표시 없이 기준가만 다른 날 %d일은 이벤트로 쓰지 않음 (NXT 개장 뒤·거래량 0, %s~%s)", stock_code,
                      len(decision.ignored), decision.ignored[0], decision.ignored[-1],
                      extra={"event": "base_unflagged_ignored", "tr_cd": TR_CD, "stock_code": stock_code,
                             "count": len(decision.ignored), "first_date": decision.ignored[0].isoformat(),
