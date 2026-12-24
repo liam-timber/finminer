@@ -66,28 +66,44 @@ def test_base_price_event_is_exact_and_rate_fills_gaps():
         price(d[4], 51900, 53000, "-98.00"),            # 분할
         price(d[5], 52000, 51900),
     ]
-    events = pa.events_from(rows, d[1])
+    events = pa.events_from(rows, d[1]).events
     assert [(e.event_date, e.method) for e in events] == [
         (d[1], "LS_RATE"), (d[2], "BASE_PRICE"), (d[4], "BASE_PRICE")]
     rate, _, split = events
     assert rate.ratio == Decimal("0.9103000000") and rate.ratio_error > 0
     assert split.ratio == Decimal("0.0200000000") and split.ratio_error == 0
-    assert pa.events_from(rows, d[3]) == [split]     # 구간 앞 날짜는 전일 종가로만 쓴다
+    assert pa.events_from(rows, d[3]).events == [split]     # 구간 앞 날짜는 전일 종가로만 쓴다
 
 
-def test_rate_disagreements():
-    d = weekdays(date(2003, 8, 18), 4)
+def test_rate_decides_when_base_disagrees():
+    d = weekdays(date(2003, 8, 18), 5)
     rows = [
         price(d[0], 10000, 10000),
-        price(d[1], 9839, 9839, "-1.61"),     # 기준가 9839 / 전일 10000 = 0.9839 = rate → 일치
-        price(d[2], 9839, 9839, "5.00"),      # rate가 있는데 기준가 변화 없음 → 다름
-        price(d[3], 6000, 6400, "-34.95"),    # 6400 / 9839 = 0.650473 vs 0.6505 → rate 반올림 범위 안
+        price(d[1], 9839, 9839, "-1.61"),     # 기준가 9839 / 전일 10000 = 0.9839 = rate → 기준가
+        price(d[2], 9839, 9839, "5.00"),      # rate가 있는데 기준가 변화 없음 → rate, 경고
+        price(d[3], 6000, 6400, "-34.95"),    # 6400 / 9839 = 0.650473 vs 0.6505 → rate 반올림 범위 안 → 기준가
+        price(d[4], 5400, 5400, "-10.00"),    # 5400 / 6000 = 0.9 = rate
     ]
-    events = pa.events_from(rows, d[1])
-    found = pa.rate_disagreements(rows, events, d[1])
-    assert [x for x, _ in found] == [d[2]]
-    far = [price(d[0], 10000, 10000), price(d[1], 9000, 9000, "-1.61")]   # 0.9 vs 0.9839
-    assert len(pa.rate_disagreements(far, pa.events_from(far, d[1]), d[1])) == 1
+    decision = pa.events_from(rows, d[1])
+    assert [(e.event_date, e.method) for e in decision.events] == [
+        (d[1], "BASE_PRICE"), (d[2], "LS_RATE"), (d[3], "BASE_PRICE"), (d[4], "BASE_PRICE")]
+    assert [x for x, _ in decision.disagreements] == [d[2]]
+    far = [price(d[0], 10000, 10000), price(d[1], 9000, 9000, "-1.61")]   # 0.9 vs 0.9839 → rate
+    got = pa.events_from(far, d[1])
+    assert got.events[0].method == "LS_RATE" and len(got.disagreements) == 1
+
+
+def test_unflagged_base_difference_only_counts_before_nxt():
+    """실측: t1305는 2026-09-15 이후 전일대비가 KRX 기준이 아니라 거의 매일 기준가 ≠ 전일 종가 (LS 표시 없음)."""
+    old = weekdays(date(2000, 2, 1), 3)                  # 카카오 2000-02-03 ×2.0 같은 표시 없는 이벤트
+    new = weekdays(date(2026, 9, 14), 4)
+    rows = [price(old[0], 10000, 10000), price(old[1], 10000, 10000), price(old[2], 5000, 20000),
+            price(new[0], 5110, 5000), price(new[1], 5150, 5140), price(new[2], 5110, 5100),
+            price(new[3], 1000, 1030, "-80.00")]       # 잡음 구간의 진짜 분할: 1030/5110 ≠ 0.2 → rate
+    decision = pa.events_from(rows, old[0])
+    assert [(e.event_date, e.method, e.ratio) for e in decision.events] == [
+        (old[2], "BASE_PRICE", Decimal("2.0000000000")), (new[3], "LS_RATE", Decimal("0.2000000000"))]
+    assert decision.ignored == [new[1], new[2]]
 
 
 # ── 가짜 LS 서버 ────────────────────────────────────────
