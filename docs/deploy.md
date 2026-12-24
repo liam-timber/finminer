@@ -69,8 +69,17 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
 
 ## 다시 배포 (코드가 바뀌었을 때)
 
-`scripts/deploy.sh` 한 번. pull로 `deploy.sh` 자신이 바뀌면 새 버전으로 다시 실행한다 (예전 스크립트 + 새 compose 조합 방지). `logs` 아래에 지금 계정이 쓸 수 없는 폴더가 있으면 고치는 명령을 알려 주고 멈춘다.
-**백필 같은 긴 작업 중에는 배포하지 않는다** (워커가 재시작되고 처리 중이던 작업은 처음부터 다시 한다). 워커는 SIGTERM을 받으면 지금 작업까지 하고 멈춘다 (최대 60초). 그 안에 못 끝낸 작업은 다시 뜬 워커가 회수해 처음부터 다시 한다 (저장은 멱등).
+`scripts/deploy.sh [all|app|collector]` 한 번 (#120). 바뀐 쪽만 배포한다.
+
+| 대상 | 하는 일 | 언제 |
+|---|---|---|
+| `all` (기본) | Flyway → 수집기 빌드·재시작 → API·웹 빌드·재시작·gateway | 둘 다 바뀌었을 때 |
+| `app` | Flyway → API·웹 빌드·재시작·gateway. **수집기는 건드리지 않는다** | API·웹만 바뀌었을 때, 백필 중에도 |
+| `collector` | Flyway → 수집기 빌드·재시작 | 수집기만 바뀌었을 때 |
+
+pull로 `deploy.sh` 자신이 바뀌면 같은 대상으로 새 버전을 다시 실행한다 (예전 스크립트 + 새 compose 조합 방지). `logs` 아래에 지금 계정이 쓸 수 없는 폴더가 있으면 고치는 명령을 알려 주고 멈춘다.
+**백필 같은 긴 작업 중에는 수집기를 배포하지 않는다** (`all`·`collector`는 워커가 재시작되고 처리 중이던 작업은 처음부터 다시 한다). API·웹만이면 `app`으로.
+새 Flyway 마이그레이션이 있으면 대상과 상관없이 적용되므로, 수집기가 쓰는 테이블을 바꾸는 마이그레이션은 긴 작업이 끝난 뒤에 배포한다. 워커는 SIGTERM을 받으면 지금 작업까지 하고 멈춘다 (최대 60초). 그 안에 못 끝낸 작업은 다시 뜬 워커가 회수해 처음부터 다시 한다 (저장은 멱등).
 
 ## 매일 일정 (KST)
 
@@ -184,7 +193,7 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
    git clone git@github-finminer-web:liam-timber/finminer-web.git ~/dev/finminer-web
    ```
    `deploy.sh`는 `../finminer-web`(= `~/dev/finminer-web`)을 찾는다. 다른 곳이면 `.env`에 `WEB_SRC_DIR`
-4. `scripts/deploy.sh` → `== 웹·API` 단계에서 api·web 빌드, gateway 재시작, `gateway 확인: 200`
+4. `scripts/deploy.sh app` (또는 `all`) → `== 웹·API` 단계에서 api·web 빌드, gateway 재시작, `gateway 확인: 200`
 
 ### 처음 한 번 (GCP·DNS)
 
