@@ -186,7 +186,7 @@ cd api
 | 공개 시 | 사용자 웹을 공개할 때 HTTPS 로드밸런서 + Cloud Armor 앞단 추가 |
 | 상태 관리 | Pulumi state는 GCS 버킷 (버전 관리) |
 
-- 배포·매일 일정·로그 보는 법: [docs/deploy.md](docs/deploy.md). 서버에서 `scripts/deploy.sh` 한 번으로 스키마 적용(Flyway)과 수집기 재시작까지 한다.
+- 배포·매일 일정·로그 보는 법: [docs/deploy.md](docs/deploy.md). 서버에서 `scripts/deploy.sh [all|app|collector]` 한 번으로 스키마 적용(Flyway)과 대상(수집기·API·웹) 재시작까지 한다.
 - 증권사 시세를 클라우드 서버에서 받는 것이 약관상 허용되는지 먼저 확인합니다.
 - Billing 예산 알림을 설정해 비용 급증을 막습니다.
 
