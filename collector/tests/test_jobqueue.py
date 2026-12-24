@@ -183,3 +183,29 @@ def test_run_record_duration_is_real(redis_client, settings, pool):
     with pool.connection() as conn:
         took = conn.execute("SELECT extract(epoch FROM finished_at - started_at) FROM collection_run").fetchone()[0]
     assert float(took) >= 0.3
+
+
+def test_long_running_job_is_not_reclaimed_by_idle_worker(redis_client, settings, pool):
+    """처리 중에는 heartbeat로 idle을 되돌려, 놀던 워커가 회수해 중복 실행하지 않는다 (#20: 매일 작업 50분 > 회수 기준 5분)."""
+    import threading
+
+    calls = []
+
+    def long_job(ctx, params):
+        calls.append(ctx.run_id)
+        time.sleep(settings.job_claim_idle_ms / 1000 * 4)   # 회수 기준의 4배
+        return JobResult(total_count=1, success_count=1)
+
+    queue = JobQueue(redis_client, settings)
+    queue.ensure_group()
+    queue.enqueue(Job(type="demo.long"))
+    busy = Worker(queue, pool, {"demo.long": long_job}, consumer="busy")
+    idle = Worker(queue, pool, {"demo.long": long_job}, consumer="idle")
+
+    t = threading.Thread(target=busy.run_once, kwargs={"block_ms": 100})
+    t.start()
+    time.sleep(settings.job_claim_idle_ms / 1000 * 1.5)   # 회수 기준을 넘긴 뒤
+    assert idle.run_once(block_ms=50) == 0                # 놀던 워커가 가져가지 않는다
+    t.join()
+    assert len(calls) == 1
+    assert redis_client.xpending(settings.job_stream, settings.job_group)["pending"] == 0
