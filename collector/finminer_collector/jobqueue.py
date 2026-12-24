@@ -277,8 +277,13 @@ class Worker:
     def stop(self) -> None:
         self._stopping = True
 
-    def run_once(self, block_ms: int = 1000, count: int = 10) -> int:
-        """지연 작업 옮기기 → 멈춘 작업 회수 → 새 작업 처리. 처리한 작업 수를 돌려준다."""
+    def run_once(self, block_ms: int = 1000, count: int = 1) -> int:
+        """지연 작업 옮기기 → 멈춘 작업 회수 → 새 작업 처리. 처리한 작업 수를 돌려준다.
+
+        한 번에 1개만 가져온다 (count=1). 여러 개를 가져오면 처리 중인 1개만 heartbeat가 지켜 주고,
+        나머지는 이 워커의 미처리 목록에서 기다리다 5분 뒤 다른 워커에게 회수돼 두 번 처리된다
+        (#20 실측: 기준가 백필 성공 494건 중 57건 중복, 12/23 수급 작업 두 번 실행).
+        """
         self.queue.promote_due()
         processed = self._reclaim_stalled(count)
         response = self.queue.client.xreadgroup(

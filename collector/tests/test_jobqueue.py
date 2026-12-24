@@ -209,3 +209,38 @@ def test_long_running_job_is_not_reclaimed_by_idle_worker(redis_client, settings
     t.join()
     assert len(calls) == 1
     assert redis_client.xpending(settings.job_stream, settings.job_group)["pending"] == 0
+
+
+def test_waiting_jobs_are_not_held_and_double_processed(redis_client, settings, pool):
+    """한 워커가 여러 개를 가져가 쥐고 있으면, 기다리는 작업이 5분 뒤 다른 워커에게 회수돼 두 번 처리된다 (#20 실측 12% 중복).
+    한 번에 1개만 가져오면 기다리는 작업은 다른 워커가 새 작업으로 가져가 각각 한 번씩만 처리된다."""
+    import threading
+
+    processed = []
+
+    def long_job(ctx, params):
+        processed.append(params["n"])
+        time.sleep(settings.job_claim_idle_ms / 1000 * 3)
+        return JobResult(total_count=1, success_count=1)
+
+    queue = JobQueue(redis_client, settings)
+    queue.ensure_group()
+    for n in range(3):
+        queue.enqueue(Job(type="demo.long", params={"n": n}))
+    a = Worker(queue, pool, {"demo.long": long_job}, consumer="a")
+    b = Worker(queue, pool, {"demo.long": long_job}, consumer="b")
+
+    deadline = time.monotonic() + settings.job_claim_idle_ms / 1000 * 3 * 3 + 1   # 3개를 한 워커가 다 해도 끝날 시간
+
+    def drain(worker):
+        while time.monotonic() < deadline:   # 놀던 워커도 계속 확인한다 (실제 워커처럼)
+            worker.run_once(block_ms=50)
+
+    threads = [threading.Thread(target=drain, args=(w,)) for w in (a, b)]
+    for t in threads:
+        t.start()
+        time.sleep(0.05)
+    for t in threads:
+        t.join()
+    assert sorted(processed) == [0, 1, 2]                    # 중복 없음
+    assert redis_client.xpending(settings.job_stream, settings.job_group)["pending"] == 0
