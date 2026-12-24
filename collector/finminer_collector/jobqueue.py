@@ -3,6 +3,9 @@
 - 작업은 JSON 하나 ({"id", "type", "params", "target_date", "attempt"}). Kotlin API도 같은 형식으로 XADD할 수 있다.
 - 워커는 컨슈머 그룹으로 나눠 가져가고, 처리가 끝나야 XACK한다.
   꺼낸 뒤 워커가 죽으면 ACK가 없어 미처리 목록(PEL)에 남고, job_claim_idle_ms가 지나면 다른 워커가 회수한다.
+- 처리 중에는 job_claim_idle_ms의 1/3마다 그 메시지를 자기에게 다시 XCLAIM(JUSTID)해 idle을 0으로 만든다 (heartbeat).
+  그래서 5분 넘게 걸리는 작업(매일 일봉·수급 약 50분)을 살아 있는 다른 워커가 회수해 중복 실행하지 않는다.
+  (#20에서 발견: 놀던 워커가 5분 뒤 같은 작업을 가져가 두 번 돌고, 두 번째는 첫 실행의 잠금을 기다렸다)
 - 작업이 실패하면 지수 백오프로 지연 큐(ZSET)에 넣고, 때가 되면 스트림으로 다시 옮긴다.
   job_max_attempts를 넘기면 collection_run FAILED + collection_failure를 남기고 끝낸다.
 - 데이터 저장과 실행 기록(SUCCESS)은 같은 트랜잭션이다. 실패하면 그 작업의 데이터는 롤백된다.
@@ -19,6 +22,7 @@ import json
 import logging
 import os
 import socket
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -179,6 +183,41 @@ def connect_redis(settings: Settings) -> redis.Redis:
     )
 
 
+class _Heartbeat:
+    """작업을 처리하는 동안 메시지 idle을 주기적으로 0으로 되돌린다. 다른 컨슈머가 이미 가져갔으면 멈춘다."""
+
+    def __init__(self, client: redis.Redis, stream: str, group: str, consumer: str, message_id, interval_sec: float):
+        self.client, self.stream, self.group, self.consumer = client, stream, group, consumer
+        self.message_id = message_id
+        self.interval_sec = interval_sec
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name=f"heartbeat-{message_id}", daemon=True)
+
+    def __enter__(self) -> _Heartbeat:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.interval_sec):
+            try:
+                pending = self.client.xpending_range(self.stream, self.group, min=self.message_id, max=self.message_id,
+                                                     count=1)
+                if not pending:  # 이미 ACK됨 (작업이 막 끝남)
+                    return
+                if pending[0].get("consumer") != self.consumer:
+                    log.warning("처리 중인 작업을 다른 워커가 가져감: %s", self.message_id,
+                                extra={"event": "heartbeat_lost"})
+                    return
+                self.client.xclaim(self.stream, self.group, self.consumer, min_idle_time=0,
+                                   message_ids=[self.message_id], justid=True)
+            except redis.exceptions.RedisError as e:  # 한 번 실패해도 다음 주기에 다시 (idle 한도 안에 3번 기회)
+                log.warning("heartbeat 실패 %s: %s", self.message_id, e, extra={"event": "heartbeat_error"})
+
+
 def default_consumer_name() -> str:
     return f"{socket.gethostname()}-{os.getpid()}"
 
@@ -284,6 +323,12 @@ class Worker:
             self._fail_permanently(job, f"등록되지 않은 작업 종류: {job.type}")
             self._ack(message_id)
             return
+        interval = self.settings.job_claim_idle_ms / 1000 / 3
+        with _Heartbeat(self.queue.client, self.queue.stream, self.settings.job_group, self.consumer, message_id,
+                        interval):
+            self._run_handler(job, handler, message_id)
+
+    def _run_handler(self, job: Job, handler: Handler, message_id) -> None:
 
         run_id: int | None = None
         started = time.monotonic()
