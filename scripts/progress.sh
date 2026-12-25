@@ -28,10 +28,13 @@ SELECT job_name, params->'stock_codes'->>0 AS first_code, started_at, now() - st
 FROM collection_run WHERE status = 'RUNNING' ORDER BY started_at;
 SQL
 
-echo "== 큐 (lag = 아직 안 꺼낸 작업, pending = 처리 중)"
-docker compose exec -T redis sh -c 'redis-cli -a "$REDIS_PASSWORD" --no-auth-warning XINFO GROUPS job:collect' \
-  | grep -A1 -E '^(pending|lag)$' | grep -v -- '--' | paste - -
-echo "지연(재시도 대기): $(docker compose exec -T redis sh -c 'redis-cli -a "$REDIS_PASSWORD" --no-auth-warning ZCARD job:collect:delayed')"
+echo "== 큐 (lag = 아직 안 꺼낸 작업, pending = 처리 중). job:collect 우선, job:backfill은 비었을 때만 (#123)"
+for stream in job:collect job:backfill; do
+  echo "-- $stream"
+  docker compose exec -T redis sh -c "redis-cli -a \"\$REDIS_PASSWORD\" --no-auth-warning XINFO GROUPS $stream 2>/dev/null" \
+    | grep -A1 -E '^(pending|lag)$' | grep -v -- '--' | paste - -
+  echo "지연(재시도 대기): $(docker compose exec -T redis sh -c "redis-cli -a \"\$REDIS_PASSWORD\" --no-auth-warning ZCARD $stream:delayed")"
+done
 
 echo "== 미해결 실패 (종류·오류별)"
 psql_q <<'SQL'

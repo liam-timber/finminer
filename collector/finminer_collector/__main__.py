@@ -28,7 +28,7 @@ BACKFILL_TARGETS: dict[str, tuple[str, str]] = {
 
 
 def _backfill(args, settings, queue: JobQueue) -> None:
-    """그날(--to) 상장 중인 종목마다 작업을 넣는다. 작업 종류를 여러 개 주면 종목마다 번갈아 넣어서
+    """그날(--to) 상장 중인 종목마다 작업을 백필 큐(job:backfill)에 넣는다. 매일 수집보다 뒤에 처리된다 (#123). 작업 종류를 여러 개 주면 종목마다 번갈아 넣어서
     워커 여러 개가 서로 다른 TR(호출 한도 버킷이 따로)을 동시에 쓰게 한다."""
     unknown = [t for t in args.types if t not in BACKFILL_TARGETS]
     if unknown:
@@ -95,7 +95,8 @@ def _main() -> None:
     setup_logging(settings.secret_values(), level=settings.log_level, fmt=settings.log_format,
                   log_dir=settings.log_dir, job_types=HANDLERS.keys())
     client = connect_redis(settings)
-    queue = JobQueue(client, settings)
+    queue = JobQueue(client, settings)                                         # 우선 (매일·예약)
+    backfill_queue = JobQueue(client, settings, settings.job_backfill_stream)  # 백필 (#123)
 
     if args.command == "enqueue":
         if args.type not in HANDLERS:
@@ -106,11 +107,11 @@ def _main() -> None:
         print(message_id)
         return
     if args.command == "backfill":
-        _backfill(args, settings, queue)
+        _backfill(args, settings, backfill_queue)
         return
 
     pool = create_pool(settings.postgres_conninfo())
-    worker = Worker(queue, pool, HANDLERS)
+    worker = Worker(queue, pool, HANDLERS, backfill_queue=backfill_queue)
     signal.signal(signal.SIGTERM, lambda *_: worker.stop())
     signal.signal(signal.SIGINT, lambda *_: worker.stop())
     try:

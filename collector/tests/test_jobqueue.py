@@ -244,3 +244,45 @@ def test_waiting_jobs_are_not_held_and_double_processed(redis_client, settings, 
         t.join()
     assert sorted(processed) == [0, 1, 2]                    # 중복 없음
     assert redis_client.xpending(settings.job_stream, settings.job_group)["pending"] == 0
+
+
+def test_priority_queue_runs_before_backfill(redis_client, settings, pool):
+    """#123: 백필이 먼저 쌓여 있어도 매일·예약 작업(우선 큐)을 먼저 처리한다. 재시도·이어 넣기는 원래 큐로."""
+    order = []
+
+    def record(ctx, params):
+        order.append(params["name"])
+        return JobResult(total_count=1, success_count=1)
+
+    def fail_once(ctx, params):
+        order.append(params["name"])
+        raise RuntimeError("일시 오류")
+
+    high = JobQueue(redis_client, settings)
+    low = JobQueue(redis_client, settings, settings.job_backfill_stream)
+    for q in (high, low):
+        q.ensure_group()
+    handlers = {"demo.rec": record, "demo.fail": fail_once, "demo.next": record}
+    worker = Worker(high, pool, handlers, backfill_queue=low, consumer="w", retry_base_sec=60)
+
+    low.enqueue(Job(type="demo.rec", params={"name": "백필1", "then": ["demo.next"]}))
+    low.enqueue(Job(type="demo.fail", params={"name": "백필실패"}))
+    high.enqueue(Job(type="demo.rec", params={"name": "매일"}))
+
+    assert worker.run_once(block_ms=50) == 1
+    assert order == ["매일"]                                    # 나중에 넣었어도 우선 큐가 먼저
+    worker.run_once(block_ms=50)
+    worker.run_once(block_ms=50)
+    assert order == ["매일", "백필1", "백필실패"]
+    # 이어 넣기·재시도는 백필 큐 쪽으로 (우선 큐를 차지하지 않음)
+    assert [Job.from_json(f["job"]).type for _, f in redis_client.xrange(low.stream)][-1] == "demo.next"
+    assert redis_client.zcard(low.delayed) == 1 and redis_client.zcard(high.delayed) == 0
+    for q in (high, low):
+        assert redis_client.xpending(q.stream, settings.job_group)["pending"] == 0
+
+
+def test_backfill_queue_has_its_own_stream_and_delayed_set(redis_client, settings):
+    low = JobQueue(redis_client, settings, settings.job_backfill_stream)
+    high = JobQueue(redis_client, settings)
+    assert (low.stream, low.delayed) == ("job:test:backfill", "job:test:backfill:delayed")
+    assert (high.stream, high.delayed) == ("job:test", "job:test:delayed")

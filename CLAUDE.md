@@ -39,6 +39,7 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
 - **Python 의존성은 uv로 관리한다.** 모듈마다 `pyproject.toml` + `uv.lock`(커밋) + `.python-version`. `requirements.txt`와 `pip install`은 쓰지 않는다. 추가 `uv add`, 설치 `uv sync`, 실행 `uv run`. 가상환경은 `.venv/`(git 제외).
 - GCP 리소스는 콘솔에서 만들거나 고치지 않고 `infra/`의 Pulumi 코드로 바꾼다 (`pulumi preview --diff` 결과를 PR에 첨부).
 - 작업 큐는 **Redis Streams + JSON 메시지** (List·RQ 아님: Kotlin API도 작업을 넣고, 꺼낸 뒤 워커가 죽어도 미처리 목록에 남아야 함). 캐시 키에는 TTL, 큐에는 TTL 없음(`volatile-lru`가 큐를 지우지 않게).
+- 큐는 둘: 매일·예약·재수집은 `job:collect`(우선), 종목별 백필은 `job:backfill`(우선 큐가 비었을 때만, #123). 워커 3개, 한 번에 1개씩 가져오고 처리 중에는 heartbeat.
 - Redis 키 접두어: `job:`(작업 큐), `token:`(API 토큰), `rate:`(호출 제한), 실시간 도입 시 `price:`, `bar:`, `sub:`, `ch:`.
 - Spring의 compose 자동 연결은 Redis 비밀번호를 넘기지 않아 `ignore` 라벨로 빼고 `spring.data.redis.*`로 접속한다.
 - 서버 배포는 [docs/deploy.md](docs/deploy.md): `scripts/deploy.sh [all|app|collector]`(pull → Flyway → 대상만 빌드·재시작. `app`은 수집기를 건드리지 않아 백필 중에도 API·웹 배포 가능), 예약은 cron(`deploy/crontab.example`)이 `scripts/enqueue.sh`로 작업을 넣기만 한다. collector·flyway는 compose profile이 있어야 뜬다 (로컬 bootRun에서 뜨지 않게).
