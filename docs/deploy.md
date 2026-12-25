@@ -154,6 +154,13 @@ WHERE f.resolved_at IS NULL ORDER BY f.id DESC LIMIT 50;
 
 DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-through-iap -- -L 15432:localhost:5432 -N` → `localhost:15432`
 
+## LS 호출이 전부 실패할 때
+
+- 로그 `ls_retry_exhausted`가 TR·종목과 상관없이 이어지면 먼저 LS 쪽인지 토큰인지 가린다
+- 토큰: 수집기는 토큰을 Redis `token:ls`에 두고 함께 쓴다. LS는 무효가 된 토큰에 401 대신 500을 주기도 해서(12/25 실측) 수집기는 처음 만난 500에 토큰을 한 번 새로 받는다 (#126, 로그 `ls_token_refresh`)
+- 그래도 계속 실패하면 워커를 멈추고(`docker compose --profile collector stop collector`, 큐는 남음) LS 공지·점검을 확인한 뒤 다시 켠다. 실패한 종목은 `scripts/enqueue.sh collector.retry_failures`
+- 손으로 토큰을 버리려면 `redis-cli ... DEL token:ls` (다음 호출이 새로 받음). 시험 호출도 수집기 클라이언트(`LsClient`)로 해서 공용 토큰을 쓴다 (따로 받으면 한 앱 키에 토큰 하나만 유효한 방식일 때 공용 토큰이 무효가 될 수 있음, 확인 필요)
+
 ## 웹·API 공개 (#109)
 
 ```

@@ -47,6 +47,12 @@ RETRY_MAX_SEC = 60.0
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 # 호출 한도 초과 응답. LS 명세에 코드가 없어 메시지로 판단한다 (실제 rsp_cd는 로그로 확인 필요)
 RATE_LIMITED_MSG = re.compile(r"초당|전송\s*건수|요청\s*건수|TPS", re.IGNORECASE)
+# 공용 토큰을 "내가 쓴 토큰과 같을 때만" 지운다. 여러 워커가 동시에 실패해도 다른 워커가 방금 받은 새 토큰을 지우지 않게 (#126)
+_DELETE_IF_EQUAL_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0
+"""
+BODY_SUMMARY_LIMIT = 200
 
 
 @dataclass(frozen=True)
@@ -80,11 +86,32 @@ class LsConfigError(RuntimeError):
 
 
 class _TokenExpired(Exception):
-    pass
+    def __init__(self, token: str) -> None:
+        super().__init__("401")
+        self.token = token
 
 
 class LsRetryableError(RuntimeError):
     """다시 보내면 될 수 있는 오류 (재시도 한도를 넘기면 이 예외로 끝난다)."""
+
+
+class _Http500(LsRetryableError):
+    """HTTP 500. 무효가 된 토큰에도 LS가 401 대신 500을 줄 수 있어(#126 실측) 처음 한 번은 토큰을 새로 받는다."""
+
+    def __init__(self, message: str, token: str) -> None:
+        super().__init__(message)
+        self.token = token
+
+
+def _body_summary(response: httpx.Response) -> str:
+    """오류 응답에서 원인을 알 수 있는 부분 (rsp_cd·rsp_msg, 아니면 본문 앞부분)."""
+    try:
+        body = response.json()
+        if isinstance(body, dict) and (body.get("rsp_cd") or body.get("rsp_msg")):
+            return f"{body.get('rsp_cd', '')} {body.get('rsp_msg', '')}".strip()
+    except ValueError:
+        pass
+    return response.text[:BODY_SUMMARY_LIMIT].replace("\n", " ").strip()
 
 
 @dataclass
@@ -116,6 +143,7 @@ class LsClient:
         self._http = http or httpx.Client(base_url=settings.ls_base_url, timeout=httpx.Timeout(15.0, connect=5.0))
         self._buckets = {tr: TokenBucket(redis_client, f"{SOURCE}:{tr}", spec.rate) for tr, spec in ALLOWED_TRS.items()}
         self._sleep = sleep
+        self._delete_if_equal = redis_client.register_script(_DELETE_IF_EQUAL_LUA)
 
     # ── 토큰 ─────────────────────────────────────────────
 
@@ -160,12 +188,20 @@ class LsClient:
         finally:
             self._redis.delete(TOKEN_LOCK_KEY)
 
+    def _drop_token(self, used: str, reason: str) -> None:
+        """내가 쓴 토큰이 아직 공용 토큰이면 지운다. 다음 호출이 새로 받는다 (이미 다른 워커가 바꿨으면 그대로)."""
+        dropped = bool(self._delete_if_equal(keys=[TOKEN_KEY], args=[used]))
+        log.warning("LS %s, 토큰을 새로 받아 다시 보냄 (공용 토큰 %s)", reason, "지움" if dropped else "이미 바뀜",
+                    extra={"event": "ls_token_refresh", "kind": reason})
+
     # ── TR 호출 ──────────────────────────────────────────
 
     def call(self, tr_cd: str, in_block: dict[str, Any], *, tr_cont: str = "N", tr_cont_key: str = "") -> LsResponse:
         """TR 한 번 호출. in_block은 {"<tr_cd>InBlock": {...}} 형태의 요청 본문.
 
-        일시 오류는 기다렸다가 다시 보낸다. 401은 토큰을 한 번 새로 받아 다시 보낸다 (재시도 횟수에 넣지 않음).
+        일시 오류는 기다렸다가 다시 보낸다. 401과 처음 만난 500은 토큰을 한 번 새로 받아 다시 보낸다
+        (재시도 횟수에 넣지 않음). LS는 무효가 된 토큰에 401 대신 500을 주기도 한다 (#126: 12/25 07시부터 전부 500,
+        새 토큰으로는 정상). 새 토큰으로도 500이면 진짜 서버 오류로 보고 기다렸다 다시 보낸다.
         """
         spec = ALLOWED_TRS.get(tr_cd)
         if spec is None:
@@ -177,14 +213,18 @@ class LsClient:
             attempt += 1
             try:
                 return self._send(spec, in_block, tr_cont, tr_cont_key)
-            except _TokenExpired:
+            except _TokenExpired as e:
                 if token_refreshed:
                     raise LsApiError(tr_cd, "401", "토큰을 새로 받아도 401") from None
-                log.warning("LS 401, 토큰 재발급 후 재시도: %s", tr_cd)
-                self._redis.delete(TOKEN_KEY)
+                self._drop_token(e.token, f"{tr_cd} 401")
                 token_refreshed = True
                 attempt -= 1
             except LsRetryableError as e:
+                if isinstance(e, _Http500) and not token_refreshed:
+                    self._drop_token(e.token, f"{tr_cd} 500 ({e})")
+                    token_refreshed = True
+                    attempt -= 1
+                    continue
                 if attempt >= RETRY_MAX_ATTEMPTS:
                     log.error("LS %s 재시도 %d번 모두 실패: %s", tr_cd, attempt, e,
                               extra={"event": "ls_retry_exhausted", "tr_cd": tr_cd})
@@ -199,12 +239,13 @@ class LsClient:
     def _send(self, spec: TrSpec, in_block: dict[str, Any], tr_cont: str, tr_cont_key: str) -> LsResponse:
         tr_cd = spec.tr_cd
         self._buckets[tr_cd].acquire()
+        token = self.access_token()
         try:
             response = self._http.post(
                 spec.path,
                 headers={
                     "content-type": "application/json; charset=utf-8",
-                    "authorization": f"Bearer {self.access_token()}",
+                    "authorization": f"Bearer {token}",
                     "tr_cd": tr_cd,
                     "tr_cont": tr_cont,
                     "tr_cont_key": tr_cont_key,
@@ -216,9 +257,11 @@ class LsClient:
             raise LsRetryableError(f"{type(e).__name__}: {e}") from e
 
         if response.status_code == 401:
-            raise _TokenExpired()
+            raise _TokenExpired(token)
+        if response.status_code == 500:
+            raise _Http500(f"HTTP 500 {_body_summary(response)}".strip(), token)
         if response.status_code in RETRYABLE_STATUS:
-            raise LsRetryableError(f"HTTP {response.status_code}")
+            raise LsRetryableError(f"HTTP {response.status_code} {_body_summary(response)}".strip())
         if 300 <= response.status_code < 400:
             # 조회 API는 리다이렉트할 일이 없다. LS는 점검·과부하 때 안내 페이지로 돌려보낸다 (실측 302 → /503.html)
             raise LsRetryableError(f"HTTP {response.status_code} → {response.headers.get('location', '')}")

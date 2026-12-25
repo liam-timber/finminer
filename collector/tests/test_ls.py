@@ -18,6 +18,8 @@ class FakeLs:
         self.requests: list[httpx.Request] = []
         self.tokens_issued = 0
         self.reject_token: str | None = None
+        self.reject_with_500: str | None = None   # 이 토큰이면 401 대신 500 (#126: 무효 토큰에 LS가 500을 줌)
+        self.always_500 = False                    # 토큰과 상관없이 500 (진짜 서버 오류)
         self.pages: list[tuple[dict, dict]] = []  # (응답 헤더, 응답 본문)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -27,6 +29,8 @@ class FakeLs:
             return httpx.Response(200, json={"access_token": f"tok-{self.tokens_issued}", "expires_in": 86400})
         if request.headers["authorization"] == f"Bearer {self.reject_token}":
             return httpx.Response(401, json={"rsp_msg": "token expired"})
+        if self.always_500 or request.headers["authorization"] == f"Bearer {self.reject_with_500}":
+            return httpx.Response(500, json={"rsp_cd": "IGW99999", "rsp_msg": "서버 오류"})
         headers, body = self.pages.pop(0) if self.pages else ({}, {"rsp_cd": "00000"})
         return httpx.Response(200, headers=headers, json=body)
 
@@ -220,3 +224,38 @@ def test_maintenance_redirect_is_retried(redis_client, ls_settings):
     response = _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
     assert response.body["rsp_cd"] == "00000"
     assert flaky.tr_requests == 3 and len(sleeps) == 2
+
+
+# ── 무효 토큰에 500 (#126) ──────────────────────────────
+
+def test_500_with_stale_token_refreshes_once_and_succeeds(redis_client, ls_settings, fake_ls):
+    sleeps = []
+    http = httpx.Client(base_url="https://ls.invalid", transport=httpx.MockTransport(fake_ls.handler))
+    client = LsClient(redis_client, ls_settings, http=http, sleep=sleeps.append)
+    client.access_token()                 # tok-1 캐시
+    fake_ls.reject_with_500 = "tok-1"     # LS에서 무효가 됐는데 401이 아니라 500
+    response = client.call("t9945", {"t9945InBlock": {"gubun": "1"}})
+    assert response.body["rsp_cd"] == "00000"
+    assert fake_ls.tokens_issued == 2 and redis_client.get(TOKEN_KEY) == "tok-2"
+    assert sleeps == []                   # 기다리지 않고 바로 새 토큰으로
+
+
+def test_500_with_fresh_token_is_retried_then_fails(redis_client, ls_settings, fake_ls):
+    from finminer_collector.sources.ls import RETRY_MAX_ATTEMPTS, LsRetryableError
+    sleeps = []
+    http = httpx.Client(base_url="https://ls.invalid", transport=httpx.MockTransport(fake_ls.handler))
+    client = LsClient(redis_client, ls_settings, http=http, sleep=sleeps.append)
+    fake_ls.always_500 = True
+    with pytest.raises(LsRetryableError, match="IGW99999 서버 오류"):    # 응답 본문이 오류에 남는다
+        client.call("t9945", {"t9945InBlock": {"gubun": "1"}})
+    assert fake_ls.tokens_issued == 2                 # 토큰은 한 번만 새로 받는다
+    assert len(sleeps) == RETRY_MAX_ATTEMPTS - 1      # 그다음은 일반 재시도
+
+
+def test_token_is_dropped_only_if_still_the_one_used(redis_client, ls_settings, fake_ls):
+    client = _client(redis_client, ls_settings, fake_ls)
+    redis_client.set(TOKEN_KEY, "tok-new")            # 다른 워커가 이미 새로 받음
+    client._drop_token("tok-old", "test")
+    assert redis_client.get(TOKEN_KEY) == "tok-new"   # 남의 새 토큰은 지우지 않는다
+    client._drop_token("tok-new", "test")
+    assert redis_client.get(TOKEN_KEY) is None
