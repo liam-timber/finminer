@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     # Open DART (공시·재무·배당·회사 매핑, #125). DART 작업을 돌릴 때만 필요. 주소는 공개 값이라 코드에 둔다
     dart_api_key: SecretStr | None = None
+    # DART 하루 호출 예산 (#135). 한도 4만 건(확인 필요)보다 낮게 두고, 넘으면 작업을 다음 날 아침으로 미룬다
+    dart_daily_budget: int = 35_000
 
     # 로그: text(로컬) 또는 json(서버 컨테이너, compose에서 지정). 접속 정보가 아니라 기본값을 둔다
     log_format: str = "text"

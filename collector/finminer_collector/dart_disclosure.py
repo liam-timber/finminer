@@ -27,7 +27,7 @@ from typing import Any
 
 import psycopg
 
-from .jobqueue import JobContext, JobResult
+from .jobqueue import DeferJob, JobContext, JobResult
 from .jobparams import resolve_range
 from .jobs import register
 from .sources.dart import DartClient
@@ -168,6 +168,8 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
                     ctx.resolve(code)
                     ctx.checkpoint()
                     success += 1
+                except DeferJob:
+                    raise   # 하루 예산 초과: 실패가 아니라 작업 전체를 다음 날로 (#135)
                 except Exception as e:  # noqa: BLE001 - 회사 하나 실패는 기록하고 다음 회사로
                     ctx.discard()
                     log.warning("DART 공시 목록 실패 %s: %s", code, e, extra={

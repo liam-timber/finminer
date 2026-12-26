@@ -76,6 +76,8 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    ```
    - 목록(메타데이터)만, 원본·정정본 모두. `available_date` = 접수 다음 거래일 (거래일 달력 #12 먼저)
    - 이후 매일 20:00 시장 전체 최근 7일
+   - DART는 초당 2건, 하루 예산 35,000건(`DART_DAILY_BUDGET`, 한도 4만 건). 예산을 넘거나 DART가 `020`을 주면 작업을 실패로 치지 않고 다음 날 06:10으로 미룬다 (#135, 로그 `job_deferred`)
+   - 중간에 멈춘 백필을 다시 넣을 때: `scripts/enqueue.sh backfill dart.disclosure --to today --missing` (아직 공시가 없는 회사만)
 
 8. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
@@ -136,7 +138,7 @@ cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시
 |---|---|
 | `ts`, `level`, `logger`, `msg` | 시각(KST), 수준, 모듈, 메시지 |
 | `job_type`, `job_id`, `run_id`, `attempt` | 작업 처리 중인 로그에 자동으로 붙음 |
-| `event` | `job_start`, `job_done`(`status`, `duration_ms`, `total_count`, `success_count`), `job_gave_up`, `ls_retry`(`tr_cd`, `retry_attempt`, `delay_sec`), `ls_retry_exhausted`, `target_failed`(`stock_code`, `error_code`), `price_anomaly`(`stock_code`, `count`. OHLC 불일치, 종목마다 한 줄), `sum_mismatch`(`kind`, `stock_code`, `count`, `first_date`, `last_date`, `max_diff`. 종목마다 한 줄), `base_close_mismatch`(`stock_code`, `count`, `first_date`, `last_date`. t1305 종가 ≠ 원주가라 기준가 저장 안 함, #20), `adjust_rate_mismatch`(`stock_code`, `count`. 기준가 비율이 LS rate 반올림 범위 밖이거나 rate만 있음 → rate 사용), `base_unflagged_ignored`(`stock_code`, `count`. LS 표시 없는 기준가 차이 중 NXT 개장 뒤·거래량 0인 날, 이벤트로 안 씀), `adjust_summary`(`base_events`, `rate_events`, `mismatch_count`, `count`, `ignored_count`), `redis_error`(`delay_sec`, `count`)·`redis_recovered`, `fatal`(비정상 종료), `enqueued`, `backfill_enqueued`, `follow_up_enqueued`(`kind`. params "then"으로 이어서 넣은 작업)·`follow_up_unknown`, `heartbeat_lost`(처리 중인 작업을 다른 워커가 가져감)·`heartbeat_error` |
+| `event` | `job_start`, `job_done`(`status`, `duration_ms`, `total_count`, `success_count`), `job_gave_up`, `ls_retry`(`tr_cd`, `retry_attempt`, `delay_sec`), `ls_retry_exhausted`, `target_failed`(`stock_code`, `error_code`), `price_anomaly`(`stock_code`, `count`. OHLC 불일치, 종목마다 한 줄), `sum_mismatch`(`kind`, `stock_code`, `count`, `first_date`, `last_date`, `max_diff`. 종목마다 한 줄), `base_close_mismatch`(`stock_code`, `count`, `first_date`, `last_date`. t1305 종가 ≠ 원주가라 기준가 저장 안 함, #20), `adjust_rate_mismatch`(`stock_code`, `count`. 기준가 비율이 LS rate 반올림 범위 밖이거나 rate만 있음 → rate 사용), `base_unflagged_ignored`(`stock_code`, `count`. LS 표시 없는 기준가 차이 중 NXT 개장 뒤·거래량 0인 날, 이벤트로 안 씀), `adjust_summary`(`base_events`, `rate_events`, `mismatch_count`, `count`, `ignored_count`), `redis_error`(`delay_sec`, `count`)·`redis_recovered`, `fatal`(비정상 종료), `enqueued`, `backfill_enqueued`, `follow_up_enqueued`(`kind`. params "then"으로 이어서 넣은 작업)·`follow_up_unknown`, `heartbeat_lost`(처리 중인 작업을 다른 워커가 가져감)·`heartbeat_error`, `job_deferred`(`delay_sec`. 실패가 아니라 미룸, 예: DART 하루 예산), `dart_retry`(`delay_sec`, `retry_attempt`) |
 
 - 로그 파일은 서버 계정 소유라 `sudo` 없이 읽는다. 컨테이너가 서버 계정 uid로 돌기 때문 (`HOST_UID`, `scripts/deploy.sh`·`enqueue.sh`가 넘김)
 - `logs/collector`는 스크립트가 먼저 만든다. Docker가 대신 만들면 root 소유가 돼 컨테이너가 쓰지 못한다

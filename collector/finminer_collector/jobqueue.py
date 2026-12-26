@@ -32,7 +32,8 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Any
 
 import redis
@@ -50,6 +51,7 @@ ERROR_MESSAGE_LIMIT = 2000
 WORKER_BLOCK_MS = 5000
 REDIS_SOCKET_TIMEOUT_SEC = 30
 REDIS_ERROR_MAX_BACKOFF_SEC = 30
+KST = ZoneInfo("Asia/Seoul")
 RETRY_FAILURES_PARAM = "_retry_failures"
 THEN_PARAM = "then"
 WHOLE_JOB = "*"
@@ -97,6 +99,25 @@ class Job:
 class JobResult:
     total_count: int | None = None
     success_count: int | None = None
+
+
+class DeferJob(Exception):
+    """작업을 실패로 치지 않고 delay_sec 뒤로 미룬다 (#135, 예: DART 일일 호출 예산 초과).
+    시도 횟수를 늘리지 않고, 실패 기록(collection_failure)도 남기지 않는다. 앞서 커밋한 대상은 남는다 (#133)."""
+
+    def __init__(self, reason: str, delay_sec: float) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.delay_sec = delay_sec
+
+
+def seconds_until_kst(hour: int, minute: int = 0, now: datetime | None = None) -> float:
+    """다음 KST hour:minute까지 남은 초 (지났으면 다음 날)."""
+    now = now or datetime.now(KST)
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return (target - now).total_seconds()
 
 
 class JobContext:
@@ -382,6 +403,8 @@ class Worker:
             log.info("작업 완료 %s (run=%s)", job.type, run_id, extra={
                 "event": "job_done", "status": "SUCCESS", "duration_ms": int((time.monotonic() - started) * 1000),
                 "total_count": result.total_count, "success_count": result.success_count})
+        except DeferJob as e:
+            self._on_defer(q, job, run_id, e, started)
         except Exception as e:  # noqa: BLE001 - 핸들러 오류는 전부 재시도 대상
             self._on_error(q, job, run_id, e, started)
         else:
@@ -427,6 +450,18 @@ class Worker:
         retry = Job(type=job.type, params=job.params, target_date=job.target_date,
                     attempt=job.attempt + 1, id=job.id)
         q.schedule(retry, delay)  # 원래 큐의 지연 목록으로
+
+    def _on_defer(self, q: JobQueue, job: Job, run_id: int | None, deferred: DeferJob, started: float) -> None:
+        """실패가 아니라 미룸: 같은 시도 횟수로 지연 큐에. 실패 기록은 남기지 않는다."""
+        log.warning("작업 미룸 %s %s: %s (%.0f분 뒤)", job.type, job.id, deferred.reason, deferred.delay_sec / 60, extra={
+            "event": "job_deferred", "delay_sec": round(deferred.delay_sec),
+            "duration_ms": int((time.monotonic() - started) * 1000)})
+        if run_id is not None:
+            with self.pool.connection() as conn:
+                runs.finish_run(conn, run_id, status="FAILED", error_message=_truncate(f"미룸: {deferred.reason}"))
+                conn.commit()
+        q.schedule(Job(type=job.type, params=job.params, target_date=job.target_date, attempt=job.attempt, id=job.id),
+                   deferred.delay_sec)
 
     def _fail_permanently(self, job: Job, message: str) -> None:
         log.error("%s (%s)", message, job.id)

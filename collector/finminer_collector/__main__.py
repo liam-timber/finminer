@@ -44,10 +44,18 @@ def _backfill(args, settings, queue: JobQueue) -> None:
     if len(kinds) > 1:
         raise SystemExit("종목별 작업과 회사별 작업(dart.*)은 따로 넣으세요")
     kind = kinds.pop()
+    if getattr(args, "missing", False) and args.types != ["dart.disclosure"]:
+        raise SystemExit("--missing은 dart.disclosure만 지원합니다 (공시가 없는 회사)")
     pool = create_pool(settings.postgres_conninfo(), max_size=1)
     try:
         with pool.connection() as conn:
-            if kind == "corp_codes":
+            if kind == "corp_codes" and getattr(args, "missing", False):
+                # 아직 공시가 하나도 없는 회사만 (#135: 중간에 멈춘 백필을 이미 받은 회사 없이 다시 넣기)
+                codes = [c for (c,) in conn.execute(
+                    """SELECT c.corp_code FROM company c
+                       WHERE NOT EXISTS (SELECT 1 FROM disclosure d WHERE d.company_id = c.id)
+                       ORDER BY c.corp_code""").fetchall()]
+            elif kind == "corp_codes":
                 codes = [c for (c,) in conn.execute("SELECT corp_code FROM company ORDER BY corp_code").fetchall()]
             else:
                 codes = [c for (c,) in conn.execute(
@@ -97,6 +105,7 @@ def _main() -> None:
     bf.add_argument("--from", dest="from_date", help="모든 종류에 같은 시작일 (없으면 종류별 기본값)")
     bf.add_argument("--to", dest="to_date", required=True)
     bf.add_argument("--limit", type=int, help="앞에서부터 이 개수만 (시험용)")
+    bf.add_argument("--missing", action="store_true", help="dart.disclosure: 아직 공시가 없는 회사만 (#135)")
     args = parser.parse_args()
 
     settings = get_settings()
