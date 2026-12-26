@@ -16,7 +16,7 @@ from finminer_collector.jobs import HANDLERS
 from finminer_collector.ratelimit import RateLimit
 from finminer_collector.runs import start_run
 from finminer_collector.sources.base import ForbiddenEndpointError
-from finminer_collector.sources.dart import DartApiError, DartClient, parse_corp_codes
+from finminer_collector.sources.dart import DartApiError, DartBudgetExceeded, DartClient, parse_corp_codes
 
 def _started(conn, run_id):
     """워커처럼 실행 기록(RUNNING)을 먼저 커밋한다 (#133: 대상마다 커밋·실패 대상 롤백이 이 행을 지우지 않게)."""
@@ -103,10 +103,13 @@ def test_parse_corp_codes_and_error_xml():
     assert [(c.corp_code, c.stock_code) for c in corps] == [("00126380", "005930"), ("00258801", "035720"),
                                                             ("00999999", None)]
     assert corps[0].corp_eng_name == "SAMSUNG ELECTRONICS CO,.LTD" and corps[2].corp_eng_name is None
-    err = b'<?xml version="1.0" encoding="UTF-8"?><result><status>020</status><message>limit</message></result>'
+    err = b'<?xml version="1.0" encoding="UTF-8"?><result><status>010</status><message>key</message></result>'
     with pytest.raises(DartApiError) as e:
         parse_corp_codes(err)
-    assert e.value.status == "020"
+    assert e.value.status == "010"
+    limit = b'<?xml version="1.0" encoding="UTF-8"?><result><status>020</status><message>limit</message></result>'
+    with pytest.raises(DartBudgetExceeded):     # 요청 제한 초과는 실패가 아니라 다음 날로 미룸 (#135)
+        parse_corp_codes(limit)
 
 
 def test_issuer_of():

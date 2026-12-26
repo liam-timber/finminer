@@ -3,8 +3,11 @@
 - 인증: 쿼리 crtfc_key (로그에서는 마스킹, log.py)
 - JSON 응답의 status: "000" 정상, "013" 데이터 없음, "020" 요청 제한 초과, "010"·"011" 키 오류, "800" 점검
   (확인 필요: 전체 목록은 DART 개발가이드)
-- 호출 한도: 일 2만 건 안팎으로 알려져 있다 (확인 필요). 분당 한도도 있을 수 있어 초당 5건으로 보수적으로 둔다
-- 일시 오류(5xx·연결 오류)는 같은 출처로 몇 번 재시도한다. 제한 초과(020)·키 오류는 재시도하지 않고 멈춘다
+- 호출 한도: 하루 4만 건 (사용자 확인, 정확한 기준은 확인 필요). 초당 5건·워커 3개로 돌렸더니 연결 시간 초과가
+  쏟아져(12/26, 1시간에 257개 회사) 초당 2건으로 낮췄다 (#135). DART가 IP 접속을 일시 제한한 것으로 보인다 (확인 필요)
+- 하루 호출 예산(dart_daily_budget, 기본 35,000): Redis rate:dart:daily:<KST 날짜>로 세고, 넘거나 DART가 020(요청 제한
+  초과)을 주면 DartBudgetExceeded(DeferJob) → 작업을 실패로 치지 않고 다음 날 06:10(KST)으로 미룬다
+- 일시 오류(5xx·연결 오류)는 같은 출처로 최대 6번 재시도한다 (2·4·8·16·32초). 키 오류는 재시도하지 않는다
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ from __future__ import annotations
 import io
 import logging
 import time
+from datetime import datetime
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable, Iterator
@@ -22,6 +26,7 @@ import httpx
 import redis
 
 from ..config import Settings
+from ..jobqueue import KST, DeferJob, seconds_until_kst
 from ..ratelimit import RateLimit
 from .base import SourceAdapter
 
@@ -30,9 +35,23 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://opendart.fss.or.kr/api"
 OK = "000"
 NO_DATA = "013"
+OVER_LIMIT = "020"
 RETRYABLE_HTTP = {500, 502, 503, 504}
-MAX_ATTEMPTS = 4
+MAX_ATTEMPTS = 6
+MAX_RETRY_DELAY_SEC = 60
+RESUME_HOUR, RESUME_MINUTE = 6, 10   # 예산 초과 시 다시 시작할 KST 시각 (VM이 06:00에 켜짐)
+DAILY_KEY = "rate:dart:daily:{day}"
 PAGE_COUNT = 100   # 공시검색 한 페이지 최대 건수
+
+
+class DartBudgetExceeded(DeferJob):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason, seconds_until_kst(RESUME_HOUR, RESUME_MINUTE))
+
+
+def check_status(path: str, status: str | None, message: str | None) -> None:
+    if status == OVER_LIMIT:
+        raise DartBudgetExceeded(f"DART {path} 요청 제한 초과 (020): {message}")
 
 
 class DartApiError(RuntimeError):
@@ -54,6 +73,7 @@ def parse_corp_codes(content: bytes) -> list[CorpCode]:
     """corpCode.xml 응답(zip 안의 CORPCODE.xml)을 읽는다. zip이 아니면 오류 XML로 보고 내용을 알린다."""
     if not zipfile.is_zipfile(io.BytesIO(content)):
         root = ET.fromstring(content)
+        check_status("/corpCode.xml", root.findtext("status"), root.findtext("message"))
         raise DartApiError("/corpCode.xml", root.findtext("status"), root.findtext("message"))
     with zipfile.ZipFile(io.BytesIO(content)) as z:
         name = next(n for n in z.namelist() if n.lower().endswith(".xml"))
@@ -73,7 +93,7 @@ def parse_corp_codes(content: bytes) -> list[CorpCode]:
 class DartClient(SourceAdapter):
     SOURCE = "DART"
     BASE_URL = BASE_URL
-    RATE_LIMIT = RateLimit(capacity=1, refill_per_sec=5)
+    RATE_LIMIT = RateLimit(capacity=1, refill_per_sec=2)
     ALLOWED_PATHS = frozenset({"/corpCode.xml", "/company.json", "/list.json"})
 
     def __init__(self, redis_client: redis.Redis, settings: Settings, http: httpx.Client | None = None,
@@ -82,18 +102,30 @@ class DartClient(SourceAdapter):
             raise RuntimeError("DART_API_KEY가 없습니다 (.env)")
         self._key = settings.dart_api_key.get_secret_value()
         self._sleep = sleep
+        self._redis = redis_client
+        self._budget = settings.dart_daily_budget
         super().__init__(redis_client,
-                         http or httpx.Client(base_url=BASE_URL, timeout=httpx.Timeout(60.0, connect=10.0)))
+                         http or httpx.Client(base_url=BASE_URL, timeout=httpx.Timeout(60.0, connect=30.0)))
+
+    def _spend(self) -> None:
+        """하루 호출 수를 하나 늘리고, 예산을 넘었으면 미룬다. 실패한 시도도 DART 호출이라 센다."""
+        key = DAILY_KEY.format(day=datetime.now(KST).strftime("%Y%m%d"))
+        used = self._redis.incr(key)
+        if used == 1:
+            self._redis.expire(key, 2 * 86400)
+        if used > self._budget:
+            raise DartBudgetExceeded(f"DART 하루 호출 예산 {self._budget}건 초과")
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> httpx.Response:
         for attempt in range(1, MAX_ATTEMPTS + 1):
+            self._spend()
             try:
                 return self.get(path, params={"crtfc_key": self._key, **(params or {})})
             except (httpx.TransportError, httpx.HTTPStatusError) as e:
                 retryable = isinstance(e, httpx.TransportError) or e.response.status_code in RETRYABLE_HTTP
                 if not retryable or attempt == MAX_ATTEMPTS:
                     raise
-                delay = 2 ** attempt
+                delay = min(2 ** attempt, MAX_RETRY_DELAY_SEC)
                 log.warning("DART %s 일시 오류, %d초 뒤 재시도 (%d/%d): %s", path, delay, attempt, MAX_ATTEMPTS,
                             type(e).__name__, extra={"event": "dart_retry", "delay_sec": delay,
                                                      "retry_attempt": attempt})
@@ -119,6 +151,7 @@ class DartClient(SourceAdapter):
             status = body.get("status")
             if status == NO_DATA:
                 return
+            check_status("/list.json", status, body.get("message"))
             if status != OK:
                 raise DartApiError("/list.json", status, body.get("message"))
             yield from body.get("list") or []
@@ -132,6 +165,7 @@ class DartClient(SourceAdapter):
         status = body.get("status")
         if status == NO_DATA:
             return None
+        check_status("/company.json", status, body.get("message"))
         if status != OK:
             raise DartApiError("/company.json", status, body.get("message"))
         return body
