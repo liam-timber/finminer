@@ -10,6 +10,12 @@ from finminer_collector.jobs import HANDLERS
 from finminer_collector.runs import start_run
 
 
+def _started(conn, run_id):
+    """워커처럼 실행 기록(RUNNING)을 먼저 커밋한다 (#133: 대상마다 커밋·실패 대상 롤백이 이 행을 지우지 않게)."""
+    conn.commit()
+    return run_id
+
+
 def test_build_past_from_prices_and_future_weekdays():
     # 2026-12-24(목) 거래, 12-25(금) 성탄절 휴장, 12-26(토) 주말 / 일봉 마지막 날 12-24
     open_days = {date(2026, 12, 23), date(2026, 12, 24)}
@@ -46,7 +52,7 @@ def test_handler_builds_calendar_and_next_previous_trading_day(pool, clean_table
                             [(sid, d) for d in (date(2026, 12, 22), date(2026, 12, 23), date(2026, 12, 24))])
         params = {"lookback_days": 14, "until": "2027-01-08"}   # 일봉 뒤 이어진 작업처럼 다른 params가 섞여도 됨
         job = Job(type=tc.JOB_TYPE, params=params, target_date="2026-12-24")
-        ctx = JobContext(conn, start_run(conn, job.type, None, job.params), job, redis_client, settings)
+        ctx = JobContext(conn, _started(conn, start_run(conn, job.type, None, job.params)), job, redis_client, settings)
         result = tc.handle(ctx, params)
         again = tc.handle(ctx, params)
         rows = conn.execute("SELECT count(*), count(*) FILTER (WHERE is_open) FROM trading_calendar").fetchone()

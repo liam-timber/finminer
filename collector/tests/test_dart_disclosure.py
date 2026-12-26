@@ -20,6 +20,12 @@ from finminer_collector.runs import start_run
 from finminer_collector.sources.dart import DartClient
 
 
+def _started(conn, run_id):
+    """워커처럼 실행 기록(RUNNING)을 먼저 커밋한다 (#133: 대상마다 커밋·실패 대상 롤백이 이 행을 지우지 않게)."""
+    conn.commit()
+    return run_id
+
+
 @pytest.mark.parametrize(("name", "expected"), [
     ("사업보고서 (2025.12)", ("PERIODIC", False)),
     ("[기재정정]사업보고서 (2025.12)", ("PERIODIC", True)),
@@ -111,7 +117,7 @@ def seed(conn):
 
 def run(conn, redis_client, dart_settings, params, target_date=None):
     job = Job(type=dd.JOB_TYPE, params=params, target_date=target_date)
-    ctx = JobContext(conn, start_run(conn, job.type, None, job.params), job, redis_client, dart_settings)
+    ctx = JobContext(conn, _started(conn, start_run(conn, job.type, None, job.params)), job, redis_client, dart_settings)
     return dd.handle(ctx, params)
 
 

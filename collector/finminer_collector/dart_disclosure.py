@@ -166,11 +166,14 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
                     saved += save(ctx.conn, rows)
                     skipped += skip
                     ctx.resolve(code)
+                    ctx.checkpoint()
                     success += 1
                 except Exception as e:  # noqa: BLE001 - 회사 하나 실패는 기록하고 다음 회사로
+                    ctx.discard()
                     log.warning("DART 공시 목록 실패 %s: %s", code, e, extra={
                         "event": "target_failed", "error_code": type(e).__name__})
                     ctx.record_failure(code, tr_id="list.json", error_code=type(e).__name__, error_message=str(e))
+                    ctx.checkpoint()
             total = len(corp_codes)
         else:
             windows = market_windows(start, end)

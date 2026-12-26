@@ -21,6 +21,12 @@ from finminer_collector.runs import start_run
 from finminer_collector.sources.ls import LsClient
 
 
+def _started(conn, run_id):
+    """워커처럼 실행 기록(RUNNING)을 먼저 커밋한다 (#133: 대상마다 커밋·실패 대상 롤백이 이 행을 지우지 않게)."""
+    conn.commit()
+    return run_id
+
+
 def weekdays(start: date, n: int) -> list[date]:
     days, d = [], start
     while len(days) < n:
@@ -193,7 +199,7 @@ def insert_raw(conn, stock_id, closes: list[tuple[date, int]], rates: dict[date,
 
 def run(conn, redis_client, ls_settings, params):
     job = Job(type=pa.JOB_TYPE, params=params)
-    ctx = JobContext(conn, start_run(conn, job.type, None, job.params), job, redis_client, ls_settings)
+    ctx = JobContext(conn, _started(conn, start_run(conn, job.type, None, job.params)), job, redis_client, ls_settings)
     return pa.handle(ctx, params)
 
 
@@ -273,3 +279,38 @@ def test_failure_is_recorded(pool, clean_tables, redis_client, ls_settings, monk
         failures = conn.execute("SELECT target_key, tr_id FROM collection_failure").fetchall()
     assert (result.total_count, result.success_count) == (1, 0)
     assert failures == [("000660", "t1305")]
+
+
+def test_each_stock_is_committed_so_an_aborted_job_keeps_finished_stocks(pool, clean_tables, redis_client, ls_settings,
+                                                                          monkeypatch):
+    """#133: 종목마다 커밋한다. 작업이 중간에 끊겨도(배포·VM 종료) 앞서 끝난 종목은 남는다."""
+    days, closes, bases = kakao_like()
+    fake = FakeT1305({"035720": [t1305_row(d, c, b) for d, c, b in zip(days, closes, bases)]})
+
+    class Killed(BaseException):   # 종목별 except Exception에 안 잡힘 = 워커가 죽는 것과 같음
+        pass
+
+    real_fetch = pa.fetch_range
+
+    def fetch_or_die(client, code, start, end):
+        if code == "000660":
+            raise Killed()
+        return real_fetch(client, code, start, end)
+
+    monkeypatch.setattr(pa, "client_factory", lambda ctx: make_client(redis_client, ls_settings, fake))
+    monkeypatch.setattr(pa, "fetch_range", fetch_or_die)
+    with pool.connection() as conn:
+        sid = insert_stock(conn, "035720")
+        other = insert_stock(conn, "000660")
+        insert_raw(conn, sid, list(zip(days, closes)))
+        insert_raw(conn, other, list(zip(days, closes)))
+        conn.commit()
+        with pytest.raises(Killed):
+            run(conn, redis_client, ls_settings,
+                {"stock_codes": ["035720", "000660"], "from": "1985-01-04", "to": days[-1].isoformat()})
+        conn.rollback()   # 워커가 죽으면 커밋 안 된 부분은 사라진다
+    with pool.connection() as fresh:   # 다른 연결에서 봐도 첫 종목은 저장돼 있다
+        saved = fresh.execute("SELECT count(*) FROM daily_price WHERE stock_id = %s AND base_price IS NOT NULL",
+                              (sid,)).fetchone()[0]
+        events = fresh.execute("SELECT count(*) FROM price_adjustment_event WHERE stock_id = %s", (sid,)).fetchone()[0]
+    assert saved == 30 and events == 2

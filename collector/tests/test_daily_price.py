@@ -24,6 +24,12 @@ from finminer_collector.runs import start_run
 from finminer_collector.sources.ls import LsClient
 
 
+def _started(conn, run_id):
+    """워커처럼 실행 기록(RUNNING)을 먼저 커밋한다 (#133: 대상마다 커밋·실패 대상 롤백이 이 행을 지우지 않게)."""
+    conn.commit()
+    return run_id
+
+
 def row(d: date, close=186200, open_=180500, high=187200, low=177300, vol=19890148, jongchk=0, rate="0.00"):
     return {"date": d.strftime("%Y%m%d"), "open": open_, "high": high, "low": low, "close": close,
             "jdiff_vol": vol, "value": 3630932, "jongchk": jongchk, "rate": rate, "pricechk": 0,
@@ -164,7 +170,7 @@ def test_handler_collects_and_records_failures(pool, clean_tables, redis_client,
     with pool.connection() as conn:
         stock_id = insert_stock(conn, "0001A0")
         insert_stock(conn, "000660")
-        ctx = JobContext(conn, start_run(conn, job.type, None, job.params), job, redis_client, ls_settings)
+        ctx = JobContext(conn, _started(conn, start_run(conn, job.type, None, job.params)), job, redis_client, ls_settings)
         result = daily_price.handle(ctx, job.params)
         stored = conn.execute("SELECT count(*) FROM daily_price").fetchone()[0]
         listed = conn.execute("SELECT listed_date FROM stock WHERE id = %s", (stock_id,)).fetchone()[0]

@@ -18,6 +18,12 @@ from finminer_collector.runs import start_run
 from finminer_collector.sources.base import ForbiddenEndpointError
 from finminer_collector.sources.dart import DartApiError, DartClient, parse_corp_codes
 
+def _started(conn, run_id):
+    """워커처럼 실행 기록(RUNNING)을 먼저 커밋한다 (#133: 대상마다 커밋·실패 대상 롤백이 이 행을 지우지 않게)."""
+    conn.commit()
+    return run_id
+
+
 CORPS = [  # (고유번호, 회사명, 영문명, 상장 보통주 종목코드)
     ("00126380", "삼성전자", "SAMSUNG ELECTRONICS CO,.LTD", "005930"),
     ("00258801", "카카오", "Kakao Corp.", "035720"),
@@ -86,7 +92,7 @@ def insert_stock(conn, code, isin, name, *, stock_type="COMMON", delisted=None) 
 
 def run(conn, redis_client, dart_settings, params=None):
     job = Job(type=dc.JOB_TYPE, params=params or {})
-    ctx = JobContext(conn, start_run(conn, job.type, None, job.params), job, redis_client, dart_settings)
+    ctx = JobContext(conn, _started(conn, start_run(conn, job.type, None, job.params)), job, redis_client, dart_settings)
     return dc.handle(ctx, job.params)
 
 
