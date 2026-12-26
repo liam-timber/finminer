@@ -319,11 +319,14 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
                 disagree_total += summary.rate_disagreements
                 ignored_total += summary.ignored
                 ctx.resolve(code)
+                ctx.checkpoint()
                 success += 1
             except Exception as e:  # noqa: BLE001 - 종목 하나 실패는 기록하고 다음 종목으로
+                ctx.discard()
                 log.warning("t1305 실패 %s: %s", code, e, extra={
                     "event": "target_failed", "tr_cd": TR_CD, "stock_code": code, "error_code": type(e).__name__})
                 ctx.record_failure(code, tr_id=TR_CD, error_code=type(e).__name__, error_message=str(e))
+                ctx.checkpoint()
     finally:
         client.close()
     log.info("수정 계수: 기준가 이벤트 %d개, rate 이벤트 %d개, 종가 불일치 %d일, rate와 다른 날 %d일, "

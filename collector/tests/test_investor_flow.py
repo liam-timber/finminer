@@ -24,6 +24,12 @@ SAMPLE_VOL = {"0000": 583590, "0001": 1839323, "0002": 1939, "0003": 210664, "00
               "0016": -1806888, "0017": -118610, "0018": 3037842}
 
 
+def _started(conn, run_id):
+    """워커처럼 실행 기록(RUNNING)을 먼저 커밋한다 (#133: 대상마다 커밋·실패 대상 롤백이 이 행을 지우지 않게)."""
+    conn.commit()
+    return run_id
+
+
 def out_row(d: date, vol: dict[str, int] | None = None, dan: int = 183000) -> dict:
     vol = SAMPLE_VOL if vol is None else vol
     row = {"date": d.strftime("%Y%m%d"), "close": 186200, "sign": "2", "change": 0, "diff": "0.00", "volume": 1}
@@ -170,7 +176,7 @@ def test_handler_collects_codes_and_records_failures(pool, clean_tables, redis_c
         insert_stock(conn, "005930")
         insert_stock(conn, "000660")
         insert_stock(conn, "000020", delisted=date(2020, 1, 2))  # 그날 폐지된 종목은 대상 아님
-        run_id = start_run(conn, job.type, job.target_date_value, job.params)
+        run_id = _started(conn, start_run(conn, job.type, job.target_date_value, job.params))
         ctx = JobContext(conn, run_id, job, redis_client, ls_settings)
         result = investor_flow.handle(ctx, job.params)
         stored = conn.execute("SELECT count(*) FROM daily_investor_flow").fetchone()[0]
@@ -188,7 +194,7 @@ def test_handler_backfill_skips_days_before_data_exists(pool, clean_tables, redi
     job = Job(type="ls.investor_flow", params={"stock_codes": ["005930"], "from": "2003-12-22", "to": "2004-01-09"})
     with pool.connection() as conn:
         insert_stock(conn, "005930")
-        ctx = JobContext(conn, start_run(conn, job.type, None, job.params), job, redis_client, ls_settings)
+        ctx = JobContext(conn, _started(conn, start_run(conn, job.type, None, job.params)), job, redis_client, ls_settings)
         investor_flow.handle(ctx, job.params)
         dates = [d for (d,) in conn.execute(
             "SELECT trade_date FROM daily_investor_flow ORDER BY trade_date").fetchall()]
@@ -254,7 +260,7 @@ def test_daily_job_with_lookback_requests_recent_days(pool, clean_tables, redis_
     job = Job(type="ls.investor_flow", params={"lookback_days": 14}, target_date="2026-12-23")
     with pool.connection() as conn:
         insert_stock(conn, "005930")
-        ctx = JobContext(conn, start_run(conn, job.type, job.target_date_value, job.params), job, redis_client, ls_settings)
+        ctx = JobContext(conn, _started(conn, start_run(conn, job.type, job.target_date_value, job.params)), job, redis_client, ls_settings)
         investor_flow.handle(ctx, job.params)
         days = conn.execute("SELECT count(*) FROM daily_investor_flow").fetchone()[0]
     assert len(fake.in_blocks) == 1

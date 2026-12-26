@@ -8,7 +8,9 @@
   (#20에서 발견: 놀던 워커가 5분 뒤 같은 작업을 가져가 두 번 돌고, 두 번째는 첫 실행의 잠금을 기다렸다)
 - 작업이 실패하면 지수 백오프로 지연 큐(ZSET)에 넣고, 때가 되면 스트림으로 다시 옮긴다.
   job_max_attempts를 넘기면 collection_run FAILED + collection_failure를 남기고 끝낸다.
-- 데이터 저장과 실행 기록(SUCCESS)은 같은 트랜잭션이다. 실패하면 그 작업의 데이터는 롤백된다.
+- 대상 하나(종목·회사)짜리 작업은 데이터와 실행 기록(SUCCESS)을 같은 트랜잭션으로 커밋한다.
+  대상을 여러 개 처리하는 작업은 대상마다 커밋한다 (JobContext.checkpoint, #133). 끊겨도 처리한 대상은 남고
+  (저장은 멱등이라 다시 돌아도 결과가 같음), 실패한 대상이 쓰다 만 행만 버린다 (discard).
 - 실패 재수집 작업(#84)이 넣은 작업은 params["_retry_failures"] = {대상: [collection_failure id]}를 가진다.
   대상 "*"는 작업 전체. 성공하면 그 실패를 해결 처리하고, 또 실패하면 새 행 대신 원래 행의 retry_count를 올린다.
 - 큐 두 개 (#123): 매일·예약·재수집 작업은 job_stream(job:collect, 우선), 종목별 백필은 job_backfill_stream(job:backfill).
@@ -98,7 +100,7 @@ class JobResult:
 
 
 class JobContext:
-    """핸들러에 넘기는 실행 환경. conn은 작업 하나의 트랜잭션이다."""
+    """핸들러에 넘기는 실행 환경. 대상을 여러 개 처리하는 작업은 대상마다 checkpoint()로 커밋한다 (#133)."""
 
     def __init__(self, conn, run_id: int, job: Job, redis_client: redis.Redis, settings: Settings) -> None:
         self.conn = conn
@@ -121,6 +123,15 @@ class JobContext:
     def resolve(self, target_key: str) -> None:
         """대상 하나를 성공적으로 수집했을 때. 재수집 중인 대상이면 원래 실패를 해결 처리한다."""
         runs.resolve_failures(self.conn, retry_failure_ids(self.job, target_key))
+
+    def checkpoint(self) -> None:
+        """대상(종목·회사) 하나를 끝낼 때마다 커밋한다 (#133). 긴 작업이 끊겨도 처리한 대상은 남고,
+        같은 행을 고치는 다른 작업이 커밋을 오래 기다리지 않는다. 저장은 멱등이라 다시 돌아도 결과가 같다."""
+        self.conn.commit()
+
+    def discard(self) -> None:
+        """실패한 대상이 쓰다 만 행을 버린다 (DB 오류로 트랜잭션이 깨졌어도 다음 대상을 계속할 수 있게)."""
+        self.conn.rollback()
 
 
 def retry_failure_ids(job: Job, target_key: str | None = None) -> list[int]:
