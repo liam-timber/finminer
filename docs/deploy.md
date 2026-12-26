@@ -62,7 +62,11 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
      - VM 종료(21:30)에 걸리면 큐에 남아 다음 날 06:00에 이어서 돈다
      - 결과: `price_adjustment_event` (BASE_PRICE: 기준가 / 전일 종가, 기준가가 없는 날만 LS_RATE). 검증 로그: `base_close_mismatch`(t1305 종가 ≠ 원주가), `adjust_rate_mismatch`(기준가 비율 ≠ LS rate), `adjust_summary`
 
-5. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
+5. **DART 회사 매핑 (#125)**: `.env`에 `DART_API_KEY`를 넣고 `scripts/enqueue.sh dart.company --params '{"profile": "all"}'`
+   - 첫 실행은 상장 회사 약 2,500개의 결산월(기업개황)을 받는다 (초당 5건, 약 10분). 이후 매일 07:40은 새 회사만
+   - 결과: `company`, `stock.company_id`. 종목 → 회사는 N:1 (보통주·우선주가 같은 회사). 못 찾은 종목은 로그 `company_unmatched`(예시 포함)
+
+6. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
 ## 진행 확인
 
