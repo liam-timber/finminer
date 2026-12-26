@@ -24,9 +24,10 @@ PATH=/usr/local/bin:/usr/bin:/bin
 
 # 장 마감 후. 최근 14일(약 10거래일)을 다시 받는다: 종목당 호출 1번으로 하루치와 같고,
 # 꺼졌던 날·실패한 날·늦은 정정을 메운다 (#95). 워커 2개가 동시에, 약 50분. 확정 시각은 확인 필요
-# 일봉이 성공하면 워커가 수정주가 계수(ls.price_adjustment, t1305 기준가, #20)를 같은 기간으로 이어서 넣는다 ("then").
+# 일봉이 성공하면 워커가 수정주가 계수(ls.price_adjustment, t1305 기준가, #20)와 거래일 달력(calc.trading_calendar, #12)을
+# 이어서 넣는다 ("then"). 달력은 DB만 읽어 몇 초.
 # 원주가 행이 커밋된 뒤라 기준가를 채울 수 있다. 약 50분 (확인 필요)
-30 18 * * 1-5  /home/liam/dev/finminer/scripts/enqueue.sh ls.daily_price --target-date today --params '{"lookback_days": 14, "then": ["ls.price_adjustment"]}'
+30 18 * * 1-5  /home/liam/dev/finminer/scripts/enqueue.sh ls.daily_price --target-date today --params '{"lookback_days": 14, "then": ["ls.price_adjustment", "calc.trading_calendar"]}'
 30 18 * * 1-5  /home/liam/dev/finminer/scripts/enqueue.sh ls.investor_flow --target-date today --params '{"lookback_days": 14}'
 
 # DB 백업: 수집이 끝난 뒤, VM이 꺼지기 전 (pg_dump → /mnt/data/backup → GCS)

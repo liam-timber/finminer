@@ -66,7 +66,10 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    - 첫 실행은 상장 회사 약 2,500개의 결산월(기업개황)을 받는다 (초당 5건, 약 10분). 이후 매일 07:40은 새 회사만
    - 결과: `company`, `stock.company_id`. 종목 → 회사는 N:1 (보통주·우선주가 같은 회사). 못 찾은 종목은 로그 `company_unmatched`(예시 포함)
 
-6. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
+6. **거래일 달력 (#12)**: `scripts/enqueue.sh calc.trading_calendar` (DB만 읽음, 몇 초). 이후 매일 일봉 뒤 자동
+   - 과거는 일봉이 있는 날 = 거래일, 미래(내년 말까지)는 주말만 뺀 예상값 (`note = '예상'`, 공휴일 미반영)
+
+7. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
 ## 진행 확인
 
