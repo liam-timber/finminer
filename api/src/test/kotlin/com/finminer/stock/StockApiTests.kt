@@ -388,7 +388,7 @@ class StockApiTests {
         val result = mvc.get().uri("/v3/api-docs").exchange()
         assertThat(result).hasStatusOk()
         val body = result.response.contentAsString
-        assertThat(body).contains("\"/api/stocks\"", "/api/stocks/search", "/api/stocks/{code}", "/api/stocks/{code}/daily",
+        assertThat(body).contains("\"/api/stocks\"", "/api/market/calendar", "/api/stocks/search", "/api/stocks/{code}", "/api/stocks/{code}/daily",
             "/api/stocks/{code}/investor-flow", "StockSearchResponse", "StockDetail", "DailyBarsResponse",
             "InvestorFlowResponse", "NO_TRADE", "MISSING")
         assertThat(body).doesNotContain("/actuator")
