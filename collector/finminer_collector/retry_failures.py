@@ -40,6 +40,7 @@ TARGET_PARAMS: dict[str, str] = {
     "ls.investor_flow": "stock_codes",
     "ls.daily_price": "stock_codes",
     "ls.price_adjustment": "stock_codes",
+    "dart.disclosure": "corp_codes",
 }
 
 
