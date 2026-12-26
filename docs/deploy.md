@@ -69,7 +69,15 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
 6. **거래일 달력 (#12)**: `scripts/enqueue.sh calc.trading_calendar` (DB만 읽음, 몇 초). 이후 매일 일봉 뒤 자동
    - 과거는 일봉이 있는 날 = 거래일, 미래(내년 말까지)는 주말만 뺀 예상값 (`note = '예상'`, 공휴일 미반영)
 
-7. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
+7. **DART 공시 목록 (#16)**: 회사마다 2001년부터 (백필 큐, 회사 약 2,700개)
+   ```bash
+   scripts/enqueue.sh backfill dart.disclosure --to today --limit 3   # 시험
+   scripts/enqueue.sh backfill dart.disclosure --to today
+   ```
+   - 목록(메타데이터)만, 원본·정정본 모두. `available_date` = 접수 다음 거래일 (거래일 달력 #12 먼저)
+   - 이후 매일 20:00 시장 전체 최근 7일
+
+8. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
 ## 진행 확인
 

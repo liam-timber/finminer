@@ -25,4 +25,5 @@ from . import daily_price as _daily_price  # noqa: E402,F401  원주가 일봉 (
 from . import price_adjustment as _price_adjustment  # noqa: E402,F401  수정주가 계수 (#20)
 from . import dart_company as _dart_company  # noqa: E402,F401  DART 회사 마스터·종목 매핑 (#125)
 from . import trading_calendar as _trading_calendar  # noqa: E402,F401  거래일 달력 (#12)
+from . import dart_disclosure as _dart_disclosure  # noqa: E402,F401  DART 공시 목록 (#16)
 from . import retry_failures as _retry_failures  # noqa: E402,F401  실패 재수집 (#84)

@@ -24,6 +24,7 @@ BACKFILL_TARGETS: dict[str, tuple[str, str]] = {
     "ls.investor_flow": ("stock_codes", "2004-01-02"),   # t1717: 그 전은 전부 0 (실측)
     "ls.daily_price": ("stock_codes", "1985-01-04"),     # t8410: 일봉 시작일 (실측). 이 날부터면 상장일도 채움
     "ls.price_adjustment": ("stock_codes", "1985-01-04"),  # t1305 기준가 → 수정 계수 (#20). 일봉 백필 뒤에
+    "dart.disclosure": ("corp_codes", "2001-01-01"),     # DART 공시 목록 (#16). 회사마다 (종목이 아니라)
 }
 
 
@@ -39,19 +40,26 @@ def _backfill(args, settings, queue: JobQueue) -> None:
         if start > end:
             raise SystemExit(f"{t}: 시작일 {start}이 --to {end}보다 늦습니다")
 
+    kinds = {BACKFILL_TARGETS[t][0] for t in args.types}
+    if len(kinds) > 1:
+        raise SystemExit("종목별 작업과 회사별 작업(dart.*)은 따로 넣으세요")
+    kind = kinds.pop()
     pool = create_pool(settings.postgres_conninfo(), max_size=1)
     try:
         with pool.connection() as conn:
-            codes = [c for (c,) in conn.execute(
-                """SELECT stock_code FROM stock
-                   WHERE (listed_date IS NULL OR listed_date <= %(d)s) AND (delisted_date IS NULL OR delisted_date > %(d)s)
-                   ORDER BY stock_code""", {"d": end}).fetchall()]
+            if kind == "corp_codes":
+                codes = [c for (c,) in conn.execute("SELECT corp_code FROM company ORDER BY corp_code").fetchall()]
+            else:
+                codes = [c for (c,) in conn.execute(
+                    """SELECT stock_code FROM stock
+                       WHERE (listed_date IS NULL OR listed_date <= %(d)s) AND (delisted_date IS NULL OR delisted_date > %(d)s)
+                       ORDER BY stock_code""", {"d": end}).fetchall()]
     finally:
         pool.close()
     if args.limit:
         codes = codes[: args.limit]
     if not codes:
-        raise SystemExit("대상 종목이 없습니다. ls.stock_master를 먼저 돌리세요")
+        raise SystemExit("대상이 없습니다. ls.stock_master(종목) 또는 dart.company(회사)를 먼저 돌리세요")
     total = len(codes) * len(args.types)
     if total > settings.job_stream_maxlen // 2:
         raise SystemExit(f"한 번에 {total}개는 스트림 보관 한도({settings.job_stream_maxlen})에 비해 많습니다. --limit로 나누세요")
@@ -62,7 +70,7 @@ def _backfill(args, settings, queue: JobQueue) -> None:
             queue.enqueue(Job(type=t, params={target_param: [code], "from": starts[t].isoformat(), "to": end.isoformat()}))
     ranges = ", ".join(f"{t} {starts[t]}~{end}" for t in args.types)
     log.info("백필 작업 %d개 넣음: %s", total, ranges, extra={"event": "backfill_enqueued", "count": total})
-    print(f"{total}개 작업을 넣었습니다 (종목 {len(codes)}개 × {len(args.types)}종: {ranges})")
+    print(f"{total}개 작업을 넣었습니다 ({'회사' if kind == 'corp_codes' else '종목'} {len(codes)}개 × {len(args.types)}종: {ranges})")
 
 
 def main() -> None:

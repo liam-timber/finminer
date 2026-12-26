@@ -14,7 +14,7 @@ import logging
 import time
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,6 +32,7 @@ OK = "000"
 NO_DATA = "013"
 RETRYABLE_HTTP = {500, 502, 503, 504}
 MAX_ATTEMPTS = 4
+PAGE_COUNT = 100   # 공시검색 한 페이지 최대 건수
 
 
 class DartApiError(RuntimeError):
@@ -73,7 +74,7 @@ class DartClient(SourceAdapter):
     SOURCE = "DART"
     BASE_URL = BASE_URL
     RATE_LIMIT = RateLimit(capacity=1, refill_per_sec=5)
-    ALLOWED_PATHS = frozenset({"/corpCode.xml", "/company.json"})
+    ALLOWED_PATHS = frozenset({"/corpCode.xml", "/company.json", "/list.json"})
 
     def __init__(self, redis_client: redis.Redis, settings: Settings, http: httpx.Client | None = None,
                  sleep: Callable[[float], None] = time.sleep) -> None:
@@ -102,6 +103,28 @@ class DartClient(SourceAdapter):
     def corp_codes(self) -> list[CorpCode]:
         """전체 회사 목록 (수만 개, 호출 1번)."""
         return parse_corp_codes(self._get("/corpCode.xml").content)
+
+    def disclosures(self, bgn_de: str, end_de: str, *, corp_code: str | None = None,
+                    corp_cls: str | None = None) -> Iterator[dict[str, Any]]:
+        """공시검색 (#16). 원본·정정본 모두 (last_reprt_at=N), 페이지당 100건씩 끝까지.
+        회사를 지정하지 않으면 검색 기간이 3개월로 제한되는 것으로 알려져 있다 (확인 필요). 데이터가 없으면 빈 결과."""
+        page = 1
+        while True:
+            params = {"bgn_de": bgn_de, "end_de": end_de, "last_reprt_at": "N", "page_no": page, "page_count": PAGE_COUNT}
+            if corp_code:
+                params["corp_code"] = corp_code
+            if corp_cls:
+                params["corp_cls"] = corp_cls
+            body = self._get("/list.json", params).json()
+            status = body.get("status")
+            if status == NO_DATA:
+                return
+            if status != OK:
+                raise DartApiError("/list.json", status, body.get("message"))
+            yield from body.get("list") or []
+            if page >= int(body.get("total_page") or 1):
+                return
+            page += 1
 
     def company(self, corp_code: str) -> dict[str, Any] | None:
         """기업개황. 데이터가 없으면 None."""
