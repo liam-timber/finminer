@@ -23,4 +23,5 @@ from . import investor_flow as _investor_flow  # noqa: E402,F401  투자자별 �
 from . import stock_master as _stock_master  # noqa: E402,F401  종목 마스터 (#13)
 from . import daily_price as _daily_price  # noqa: E402,F401  원주가 일봉 (#14)
 from . import price_adjustment as _price_adjustment  # noqa: E402,F401  수정주가 계수 (#20)
+from . import dart_company as _dart_company  # noqa: E402,F401  DART 회사 마스터·종목 매핑 (#125)
 from . import retry_failures as _retry_failures  # noqa: E402,F401  실패 재수집 (#84)

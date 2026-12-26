@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     ls_app_secret: SecretStr | None = None
     ls_base_url: str | None = None
 
+    # Open DART (공시·재무·배당·회사 매핑, #125). DART 작업을 돌릴 때만 필요. 주소는 공개 값이라 코드에 둔다
+    dart_api_key: SecretStr | None = None
+
     # 로그: text(로컬) 또는 json(서버 컨테이너, compose에서 지정). 접속 정보가 아니라 기본값을 둔다
     log_format: str = "text"
     log_level: str = "INFO"
@@ -56,7 +59,7 @@ class Settings(BaseSettings):
 
     def secret_values(self) -> list[str]:
         """로그 마스킹 대상."""
-        secrets = [self.postgres_password, self.redis_password, self.ls_app_key, self.ls_app_secret]
+        secrets = [self.postgres_password, self.redis_password, self.ls_app_key, self.ls_app_secret, self.dart_api_key]
         return [s.get_secret_value() for s in secrets if s is not None and s.get_secret_value()]
 
 
