@@ -294,7 +294,8 @@ vm = gcp.compute.Instance(
     deletion_protection=True,
     deletion_policy="DELETE",
     # 평일 06:00 시작, 매일 21:30 종료 (#97)
-    resource_policies=vm_schedule.self_link,
+    # 2026-12-27 밤만 잠시 해제: DART 공시 남은 회사 수집 (#138). 같은 날 자기 전에 다시 연결한다
+    # resource_policies=vm_schedule.self_link,
     # 부팅 이미지 변경은 VM 교체를 일으키므로 무시
     opts=protected(ignore_changes=["bootDisk.initializeParams.image"], depends_on=[vm_schedule_agent_iam]),
 )
