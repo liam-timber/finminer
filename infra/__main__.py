@@ -106,6 +106,11 @@ nat = gcp.compute.RouterNat(
     source_subnetwork_ip_ranges_to_nat="ALL_SUBNETWORKS_ALL_IP_RANGES",
     endpoint_types=["ENDPOINT_TYPE_VM"],
     log_config={"enable": True, "filter": "ERRORS_ONLY"},
+    # 기본값(VM당 포트 64개, TIME_WAIT 120초)이면 같은 목적지로 새 연결이 초당 약 0.5개가 한계 (#141).
+    # DART는 응답마다 연결을 끊어 호출마다 포트를 쓰므로, 초당 1건에도 포트가 바닥나 NAT가 연결을 버렸다
+    # (ConnectTimeout, NAT 로그 allocation_status=DROPPED). VM이 1대라 NAT IP 하나의 포트를 넉넉히 준다
+    min_ports_per_vm=4096,
+    tcp_time_wait_timeout_sec=30,
     deletion_policy="DELETE",
     opts=protect,
 )
@@ -257,7 +262,7 @@ vm = gcp.compute.Instance(
     "finminer-dev",
     name="finminer-dev",
     zone=zone,
-    machine_type="e2-standard-4",
+    machine_type="e2-custom-2-6912",   # vCPU 2, 메모리 6.75GB (사용자가 콘솔에서 바꾼 사양에 코드를 맞춤, #141)
     tags=["finminer"],
     boot_disk={
         "device_name": "finminer-dev",

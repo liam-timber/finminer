@@ -175,7 +175,7 @@ cd api
 
 | 구성 | 방향 |
 |---|---|
-| 서버 | Compute Engine `finminer-dev`: `e2-standard-4` (vCPU 4, 메모리 16GB), 표준 VM, asia-northeast3-c, Ubuntu 24.04 LTS |
+| 서버 | Compute Engine `finminer-dev`: `e2-custom-2-6912` (vCPU 2, 메모리 6.75GB), 표준 VM, asia-northeast3-c, Ubuntu 24.04 LTS |
 | 디스크 | pd-balanced 부팅 30GB + 데이터 30GB 분리(`/mnt/data`, Docker 데이터 위치). 사용률 70% 알림, 1분봉 적재 전 증설 |
 | 네트워크 | 전용 VPC. 방화벽은 기본 거부, PostgreSQL·Redis 포트는 외부에 열지 않음 (컨테이너 내부 통신만) |
 | 접속 | SSH 포트 외부 미개방. IAP TCP 전달(`35.235.240.0/20`만 허용) + OS Login으로만 접속 |
