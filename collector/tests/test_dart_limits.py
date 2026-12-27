@@ -146,3 +146,48 @@ def test_backfill_missing_enqueues_only_companies_without_disclosures(pool, clea
     with pytest.raises(SystemExit, match="missing"):
         _backfill(argparse.Namespace(types=["ls.daily_price"], from_date=None, to_date="2026-12-26", limit=None,
                                      missing=True), settings, queue)
+
+
+# ── 회로 차단기 (#137) ──────────────────────────────────
+
+def test_breaker_opens_after_three_failed_calls_and_skips_http(redis_client, dart_settings):
+    from finminer_collector.sources.dart import BREAKER_KEY, BREAKER_THRESHOLD, MAX_ATTEMPTS, DartBlocked
+    requests = []
+
+    def down(request):
+        requests.append(1)
+        raise httpx.ConnectTimeout("timed out")
+
+    client = client_with(redis_client, dart_settings.model_copy(update={"dart_daily_budget": 1000}), down)
+    for _ in range(BREAKER_THRESHOLD - 1):
+        with pytest.raises(httpx.ConnectTimeout):        # 1·2번째: 그냥 실패 (회사 하나 실패로 기록됨)
+            client.company("00126380")
+    with pytest.raises(DartBlocked) as e:                # 3번째: 차단기 열림 → 미룸
+        client.company("00126380")
+    assert isinstance(e.value, DeferJob) and e.value.delay_sec == 2 * 3600
+    assert 0 < redis_client.ttl(BREAKER_KEY) <= 2 * 3600
+    sent = len(requests)
+    assert sent == BREAKER_THRESHOLD * MAX_ATTEMPTS
+    with pytest.raises(DartBlocked, match="차단 중"):     # 차단 중: HTTP 요청 없이 바로 미룸
+        client.company("00126380")
+    assert len(requests) == sent
+
+
+def test_success_resets_consecutive_failures(redis_client, dart_settings):
+    from finminer_collector.sources.dart import BREAKER_KEY
+    state = {"down": True}
+
+    def flappy(request):
+        if state["down"]:
+            raise httpx.ConnectTimeout("timed out")
+        return ok_company(request)
+
+    client = client_with(redis_client, dart_settings.model_copy(update={"dart_daily_budget": 1000}), flappy)
+    for down in (True, True, False, True, True):         # 실패 2 → 성공(초기화) → 실패 2: 아직 3번 연속 아님
+        state["down"] = down
+        if down:
+            with pytest.raises(httpx.ConnectTimeout):
+                client.company("00126380")
+        else:
+            client.company("00126380")
+    assert redis_client.ttl(BREAKER_KEY) < 0              # 차단기 닫힘

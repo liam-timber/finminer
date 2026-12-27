@@ -8,6 +8,10 @@
 - 하루 호출 예산(dart_daily_budget, 기본 35,000): Redis rate:dart:daily:<KST 날짜>로 세고, 넘거나 DART가 020(요청 제한
   초과)을 주면 DartBudgetExceeded(DeferJob) → 작업을 실패로 치지 않고 다음 날 06:10(KST)으로 미룬다
 - 일시 오류(5xx·연결 오류)는 같은 출처로 최대 6번 재시도한다 (2·4·8·16·32초). 키 오류는 재시도하지 않는다
+- 회로 차단기 (#137): 재시도까지 모두 실패한 호출이 연속 3번이면 DART 호출을 2시간 쉰다 (Redis rate:dart:breaker,
+  워커 3개가 함께 따름). 쉬는 동안의 호출은 HTTP 요청 없이 DartBlocked(DeferJob) → 작업을 2시간 뒤로 미룬다.
+  12/26: #135 배포 뒤에도 서버 IP에서만 연결이 2~5초 걸리거나 실패했다 (다른 IP는 0.01초) → 접속 제한으로 보이고,
+  막힌 동안 계속 두드리지 않게 한다. 초당 2건 → 1건, 연결 제한 30초 → 10초 (차단기가 빨리 멈추므로)
 """
 
 from __future__ import annotations
@@ -41,6 +45,11 @@ MAX_ATTEMPTS = 6
 MAX_RETRY_DELAY_SEC = 60
 RESUME_HOUR, RESUME_MINUTE = 6, 10   # 예산 초과 시 다시 시작할 KST 시각 (VM이 06:00에 켜짐)
 DAILY_KEY = "rate:dart:daily:{day}"
+BREAKER_KEY = "rate:dart:breaker"     # 있으면 DART 호출을 쉰다 (TTL = 남은 시간)
+FAILS_KEY = "rate:dart:fails"         # 재시도까지 실패한 호출의 연속 횟수
+BREAKER_THRESHOLD = 3
+BREAKER_SEC = 2 * 3600
+FAILS_WINDOW_SEC = 30 * 60            # 이 시간 안에 연속 실패가 쌓일 때만
 PAGE_COUNT = 100   # 공시검색 한 페이지 최대 건수
 
 
@@ -52,6 +61,13 @@ class DartBudgetExceeded(DeferJob):
 def check_status(path: str, status: str | None, message: str | None) -> None:
     if status == OVER_LIMIT:
         raise DartBudgetExceeded(f"DART {path} 요청 제한 초과 (020): {message}")
+
+
+class DartBlocked(DeferJob):
+    """회로 차단기가 열려 DART 호출을 쉬는 중 (#137). 실패가 아니라 남은 시간 뒤로 미룸."""
+
+    def __init__(self, reason: str, delay_sec: float) -> None:
+        super().__init__(reason, max(60.0, delay_sec))
 
 
 class DartApiError(RuntimeError):
@@ -93,7 +109,7 @@ def parse_corp_codes(content: bytes) -> list[CorpCode]:
 class DartClient(SourceAdapter):
     SOURCE = "DART"
     BASE_URL = BASE_URL
-    RATE_LIMIT = RateLimit(capacity=1, refill_per_sec=2)
+    RATE_LIMIT = RateLimit(capacity=1, refill_per_sec=1)
     ALLOWED_PATHS = frozenset({"/corpCode.xml", "/company.json", "/list.json"})
 
     def __init__(self, redis_client: redis.Redis, settings: Settings, http: httpx.Client | None = None,
@@ -105,7 +121,7 @@ class DartClient(SourceAdapter):
         self._redis = redis_client
         self._budget = settings.dart_daily_budget
         super().__init__(redis_client,
-                         http or httpx.Client(base_url=BASE_URL, timeout=httpx.Timeout(60.0, connect=30.0)))
+                         http or httpx.Client(base_url=BASE_URL, timeout=httpx.Timeout(60.0, connect=10.0)))
 
     def _spend(self) -> None:
         """하루 호출 수를 하나 늘리고, 예산을 넘었으면 미룬다. 실패한 시도도 DART 호출이라 센다."""
@@ -116,14 +132,37 @@ class DartClient(SourceAdapter):
         if used > self._budget:
             raise DartBudgetExceeded(f"DART 하루 호출 예산 {self._budget}건 초과")
 
+    def _check_breaker(self) -> None:
+        ttl = self._redis.ttl(BREAKER_KEY)
+        if ttl and ttl > 0:
+            raise DartBlocked(f"DART 회로 차단 중 (연결 실패가 이어져 쉼, {ttl // 60}분 남음)", ttl)
+
+    def _record_failure(self, path: str, error: Exception) -> None:
+        """재시도까지 실패한 호출. 연속 BREAKER_THRESHOLD번이면 차단기를 열고 미룬다."""
+        fails = self._redis.incr(FAILS_KEY)
+        self._redis.expire(FAILS_KEY, FAILS_WINDOW_SEC)
+        if fails >= BREAKER_THRESHOLD:
+            self._redis.set(BREAKER_KEY, "1", ex=BREAKER_SEC)
+            self._redis.delete(FAILS_KEY)
+            log.error("DART 호출이 %d번 연속 실패해 %d시간 쉼 (%s: %s)", fails, BREAKER_SEC // 3600, path,
+                      type(error).__name__, extra={"event": "dart_breaker_open", "count": fails,
+                                                   "delay_sec": BREAKER_SEC})
+            raise DartBlocked(f"DART 연결 실패 {fails}번 연속 → {BREAKER_SEC // 3600}시간 쉼", BREAKER_SEC) from error
+
     def _get(self, path: str, params: dict[str, Any] | None = None) -> httpx.Response:
+        self._check_breaker()
         for attempt in range(1, MAX_ATTEMPTS + 1):
             self._spend()
             try:
-                return self.get(path, params={"crtfc_key": self._key, **(params or {})})
+                response = self.get(path, params={"crtfc_key": self._key, **(params or {})})
+                self._redis.delete(FAILS_KEY)   # 성공하면 연속 실패 수를 0으로
+                return response
             except (httpx.TransportError, httpx.HTTPStatusError) as e:
                 retryable = isinstance(e, httpx.TransportError) or e.response.status_code in RETRYABLE_HTTP
-                if not retryable or attempt == MAX_ATTEMPTS:
+                if not retryable:
+                    raise
+                if attempt == MAX_ATTEMPTS:
+                    self._record_failure(path, e)
                     raise
                 delay = min(2 ** attempt, MAX_RETRY_DELAY_SEC)
                 log.warning("DART %s 일시 오류, %d초 뒤 재시도 (%d/%d): %s", path, delay, attempt, MAX_ATTEMPTS,
