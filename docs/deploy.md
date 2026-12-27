@@ -76,7 +76,7 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    ```
    - 목록(메타데이터)만, 원본·정정본 모두. `available_date` = 접수 다음 거래일 (거래일 달력 #12 먼저)
    - 이후 매일 20:00 시장 전체 최근 7일
-   - DART는 초당 1건(#137), 하루 예산 35,000건(`DART_DAILY_BUDGET`, 한도 4만 건). 예산을 넘거나 DART가 `020`을 주면 작업을 실패로 치지 않고 다음 날 06:10으로 미룬다 (#135, 로그 `job_deferred`)
+   - DART는 초당 1건(#137), 하루 예산 19,000건(`DART_DAILY_BUDGET`, 개인 키 한도 하루 2만 건, #141). 예산을 넘거나 DART가 `020`을 주면 작업을 실패로 치지 않고 다음 날 06:10으로 미룬다 (#135, 로그 `job_deferred`)
    - 회로 차단기 (#137): 재시도까지 실패한 DART 호출이 연속 3번이면 2시간 쉬고, 그동안의 작업은 미룬다 (로그 `dart_breaker_open`). 손으로 풀려면 `redis-cli ... DEL rate:dart:breaker`
    - 중간에 멈춘 백필을 다시 넣을 때: `scripts/enqueue.sh backfill dart.disclosure --to today --missing` (아직 공시가 없는 회사만)
 
