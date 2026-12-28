@@ -107,7 +107,7 @@ data class DividendScheduleItem(
 data class DividendScheduleResponse(
     val from: LocalDate,
     val to: LocalDate,
-    /** 배당락일 오름차순, 같은 날은 종목코드 순. 확정(CONFIRMED)과 예상(EXPECTED)이 함께 */
+    /** 확정(CONFIRMED) 먼저, 예상(EXPECTED) 뒤 (#153). 각각 배당락일 → 종목코드 → 기준일 → 유형 순 */
     val items: List<DividendScheduleItem>,
 )
 
@@ -307,6 +307,7 @@ class DividendScheduleController(
             "status=CONFIRMED: 출처에 있는 확정 배당. status=EXPECTED: 금액이 아직 정해지지 않은 배당을 과거 패턴으로 추정 " +
             "(최근 3년 연속 같은 달 말일 기준 현금배당, 기준일을 옮긴 회사 제외, 확정되면 사라짐, 저장하지 않음). " +
             "EXPECTED는 perShare가 null이고 previousPerShare(작년 금액, 참고)와 basis(근거)가 있다. 백테스트에는 CONFIRMED만 쓸 것. " +
+            "정렬: 확정을 먼저, 예상을 뒤에 (각각 배당락일 → 종목코드 순). " +
             "결산배당은 보통 기준일이 지나야 금액이 정해지므로 **목록에 없다고 배당이 없다는 뜻이 아니다**. 미래 배당락일은 예상 달력(주말·고정 휴장·공휴일 반영, 임시공휴일은 발표 뒤)으로 계산한 값이다. " +
             "현금은 원(KRW), 주식배당은 주당 교부 주식 수(SHARES). 결산·중간·분기 구분은 추정. " +
             "출처: 공공데이터포털 금융위원회_주식배당정보 (공공누리 제2유형).",
@@ -335,7 +336,8 @@ class DividendScheduleController(
             start, end,
         )
         val items = (confirmed + expected).sortedWith(
-            compareBy({ it.exDividendDate }, { it.code }, { it.recordDate }, { it.type }, { it.status }),
+            // 확정(CONFIRMED)을 먼저, 예상(EXPECTED)을 뒤에 (#153). 그 안에서는 배당락일 → 종목코드 순
+            compareBy({ it.status }, { it.exDividendDate }, { it.code }, { it.recordDate }, { it.type }),
         )
         return DividendScheduleResponse(from = start, to = end, items = items)
     }

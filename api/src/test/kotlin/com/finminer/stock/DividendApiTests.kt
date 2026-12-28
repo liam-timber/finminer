@@ -170,8 +170,10 @@ class DividendApiTests {
     }
 
     @Test
-    fun `status로 확정만 또는 예상만`() {
+    fun `status로 확정만 또는 예상만, 둘 다면 확정을 먼저`() {
         seedCalendar()
+        val early = stock("000001", "KR7000001009", "코드가앞선예상")      // 종목코드가 더 앞서도 예상은 뒤로 (#153)
+        annualThreeYears(early, listOf("10", "10", "10"))
         val oci = stock("010060", "KR7010060002", "OCI홀딩스")
         annualThreeYears(oci, listOf("3200", "3200", "3500"))
         val done = stock("000002", "KR7000002007", "이미확정")
@@ -180,8 +182,9 @@ class DividendApiTests {
         assertThat(mvc.get().uri(uri + "CONFIRMED").exchange()).bodyJson()
             .extractingPath("$.items[*].code").isEqualTo(listOf("000002"))
         assertThat(mvc.get().uri(uri + "EXPECTED").exchange()).bodyJson()
-            .extractingPath("$.items[*].code").isEqualTo(listOf("010060"))
-        assertThat(mvc.get().uri("/api/market/dividends?from=2026-12-28&to=2027-01-10").exchange()).bodyJson()
-            .extractingPath("$.items[*].status").isEqualTo(listOf("CONFIRMED", "EXPECTED"))   // 000002 → 010060 (종목코드 순)
+            .extractingPath("$.items[*].code").isEqualTo(listOf("000001", "010060"))
+        val all = assertThat(mvc.get().uri("/api/market/dividends?from=2026-12-28&to=2027-01-10").exchange()).bodyJson()
+        all.extractingPath("$.items[*].code").isEqualTo(listOf("000002", "000001", "010060"))   // 확정 → 예상(코드 순)
+        all.extractingPath("$.items[*].status").isEqualTo(listOf("CONFIRMED", "EXPECTED", "EXPECTED"))
     }
 }
