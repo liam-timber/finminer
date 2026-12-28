@@ -67,7 +67,8 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    - 결과: `company`, `stock.company_id`. 종목 → 회사는 N:1 (보통주·우선주가 같은 회사). 못 찾은 종목은 로그 `company_unmatched`(예시 포함)
 
 6. **거래일 달력 (#12)**: `scripts/enqueue.sh calc.trading_calendar` (DB만 읽음, 몇 초). 이후 매일 일봉 뒤 자동
-   - 과거는 일봉이 있는 날 = 거래일, 미래(내년 말까지)는 주말과 신정·연말 휴장(12월 마지막 평일)만 뺀 예상값 (`note = '예상…'`, 그 밖의 공휴일 미반영, #145)
+   - 과거는 일봉이 있는 날 = 거래일, 미래(내년 말까지)는 예상값 (`note = '예상·<사유>'`): 주말, 고정 KRX 휴장(신정·근로자의 날 5/1·연말 휴장, #145·#149), 공휴일(#149)을 뺀 값
+   - 공휴일 먼저: 공공데이터포털 **한국천문연구원_특일 정보** 활용 신청 → `scripts/enqueue.sh datagokr.holiday --params '{"then": ["calc.trading_calendar"]}'`
 
 7. **DART 공시 목록 (#16)**: 회사마다 2001년부터 (백필 큐, 회사 약 2,700개)
    ```bash
@@ -120,6 +121,7 @@ cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시
 | 평일 06:00 | VM 시작 (GCP) | 컨테이너는 `restart: unless-stopped`로 자동 기동 |
 | 평일 06:30 | 로그 정리 | 90일 지난 `logs/collector` 파일 삭제 |
 | 평일 07:30 | `ls.stock_master` | 장 전. 신규 상장·종목명·시장 변경, 폐지(추정) |
+| 평일 07:50 | `datagokr.holiday` → `calc.trading_calendar` | 공휴일 올해·내년 (호출 2번, #149), 이어서 달력 다시 계산 |
 | 평일 18:30 | `ls.daily_price`, `ls.investor_flow` **최근 14일** (`lookback_days`) | 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
 | 평일 20:30 | DB 백업 | `pg_dump` → GCS. 수집 뒤, 종료 전 |
 | 평일 20:40 | `datagokr.dividend` | 배당 전체 다시 받기 (호출 8번, 1~2분, #18) |

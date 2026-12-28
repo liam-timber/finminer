@@ -1,6 +1,7 @@
-"""공공데이터포털(data.go.kr) 클라이언트 (#18). 조회 전용 경로만 허용한다.
+"""공공데이터포털(data.go.kr) 클라이언트 (#18 배당, #149 공휴일). 조회 전용 경로만 허용한다.
 
-- 인증: 쿼리 serviceKey (일반 인증키 Decoding 값, httpx가 인코딩). 로그에서는 마스킹 (log.py)
+- 인증: 쿼리 serviceKey (일반 인증키 Decoding 값, httpx가 인코딩). 로그에서는 마스킹 (log.py).
+  옛 서비스(한국천문연구원 특일 정보)는 이름이 ServiceKey, JSON 요청이 _type=json (12/28 실호출로 확인)
 - 응답: resultType=json이면 JSON. 인증·한도 오류는 JSON이 아니라 XML(OpenAPI_ServiceResponse)로 올 수 있다
   (확인 필요). 둘 다 읽어 결과 코드로 판단한다: "00" 정상, "22" 하루 호출 한도 초과 → 다음 날 06:10으로 미룸
 - 하루 한도: 개발계정은 API(상세기능)마다 하루 1만 건 (포털 활용신청 화면 기준). 배당정보는 전체가 약 7만 건이고
@@ -30,6 +31,7 @@ log = logging.getLogger(__name__)
 
 BASE_URL = "https://apis.data.go.kr"
 DIVIDEND_PATH = "/1160100/GetStocDiviInfoService_V2/getDiviInfo_V2"   # 금융위원회_주식배당정보 > 배당정보조회
+HOLIDAY_PATH = "/B090041/openapi/service/SpcdeInfoService/getRestDeInfo"  # 한국천문연구원_특일 정보 > 공휴일
 OK = "00"
 OVER_LIMIT = "22"            # LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR
 PAGE_ROWS = 10_000           # 한 페이지 최대 건수 (12/27 실호출로 1만 건 확인)
@@ -85,7 +87,7 @@ class DataGoKrClient(SourceAdapter):
     SOURCE = "DATA_GO_KR"
     BASE_URL = BASE_URL
     RATE_LIMIT = RateLimit(capacity=1, refill_per_sec=1)
-    ALLOWED_PATHS = frozenset({DIVIDEND_PATH})
+    ALLOWED_PATHS = frozenset({DIVIDEND_PATH, HOLIDAY_PATH})
 
     def __init__(self, redis_client: redis.Redis, settings: Settings, http: httpx.Client | None = None,
                  sleep: Callable[[float], None] = time.sleep) -> None:
@@ -105,11 +107,13 @@ class DataGoKrClient(SourceAdapter):
         if used > DAILY_BUDGET:
             raise DataGoKrBudgetExceeded(f"data.go.kr {path} 하루 호출 예산 {DAILY_BUDGET}건 초과")
 
-    def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _get(self, path: str, params: dict[str, Any], *, legacy: bool = False) -> dict[str, Any]:
+        """legacy: 옛 서비스 형식 (ServiceKey, _type=json)"""
+        auth = {"ServiceKey": self._key, "_type": "json"} if legacy else {"serviceKey": self._key, "resultType": "json"}
         for attempt in range(1, MAX_ATTEMPTS + 1):
             self._spend(path)
             try:
-                response = self.get(path, params={"serviceKey": self._key, "resultType": "json", **params})
+                response = self.get(path, params={**auth, **params})
                 return parse_body(path, response)
             except (httpx.TransportError, httpx.HTTPStatusError) as e:
                 retryable = isinstance(e, httpx.TransportError) or e.response.status_code in RETRYABLE_HTTP
@@ -138,3 +142,13 @@ class DataGoKrClient(SourceAdapter):
         if len(rows) != total:
             raise DataGoKrApiError(DIVIDEND_PATH, "COUNT", f"받은 {len(rows)}건 ≠ 전체 {total}건")
         return rows
+
+    def holidays(self, year: int) -> list[dict[str, Any]]:
+        """한 해의 공휴일 전체 (호출 1번, 한 해 약 20~30건). 연도만 넣으면 그해 전체가 온다 (12/28 확인).
+        받은 건수가 전체 건수와 다르면 오류 (일부만 받고 나머지를 지우지 않게)."""
+        body = self._get(HOLIDAY_PATH, {"solYear": year, "numOfRows": 100}, legacy=True)
+        items = items_of(body)
+        total = int(body.get("totalCount") or 0)
+        if len(items) != total:
+            raise DataGoKrApiError(HOLIDAY_PATH, "COUNT", f"{year}년 받은 {len(items)}건 ≠ 전체 {total}건")
+        return items

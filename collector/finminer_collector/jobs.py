@@ -1,6 +1,6 @@
 """작업 종류 → 핸들러 등록.
 
-실제 수집 작업은 각 이슈에서 추가한다: 종목 마스터(#13, ls.stock_master), 투자자별 순매수(#27, ls.investor_flow), 일봉(#14, ls.daily_price), 기준가·수정주가 계수(#20, ls.price_adjustment), 거래일 캘린더(#12), DART(#16·#17), 배당(#18, datagokr.dividend) ...
+실제 수집 작업은 각 이슈에서 추가한다: 종목 마스터(#13, ls.stock_master), 투자자별 순매수(#27, ls.investor_flow), 일봉(#14, ls.daily_price), 기준가·수정주가 계수(#20, ls.price_adjustment), 거래일 캘린더(#12), DART(#16·#17), 배당(#18, datagokr.dividend), 공휴일(#149, datagokr.holiday) ...
 """
 
 from .jobqueue import Handler
@@ -27,4 +27,5 @@ from . import dart_company as _dart_company  # noqa: E402,F401  DART 회사 마�
 from . import trading_calendar as _trading_calendar  # noqa: E402,F401  거래일 달력 (#12)
 from . import dart_disclosure as _dart_disclosure  # noqa: E402,F401  DART 공시 목록 (#16)
 from . import dividend as _dividend  # noqa: E402,F401  배당 (#18)
+from . import holiday as _holiday  # noqa: E402,F401  공휴일 (#149)
 from . import retry_failures as _retry_failures  # noqa: E402,F401  실패 재수집 (#84)
