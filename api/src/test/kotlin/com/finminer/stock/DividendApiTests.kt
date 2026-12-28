@@ -15,7 +15,7 @@ import org.springframework.test.context.TestPropertySource
 import org.springframework.test.web.servlet.assertj.MockMvcTester
 import java.math.BigDecimal
 
-/** 배당 이력·배당 일정 API (#147). 실제 PostgreSQL 17 (Testcontainers), Flyway V1~V6. */
+/** 배당 이력·배당 일정 API (#147), 예상 배당 (#151). 실제 PostgreSQL 17 (Testcontainers), Flyway V1~V6. */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration::class)
@@ -45,7 +45,7 @@ class DividendApiTests {
 
     @AfterEach
     fun clean() {
-        jdbc.execute("TRUNCATE dividend, stock, company RESTART IDENTITY CASCADE")
+        jdbc.execute("TRUNCATE dividend, trading_calendar, stock, company RESTART IDENTITY CASCADE")
     }
 
     private fun stock(code: String, isin: String, name: String): Int = jdbc.queryForObject(
@@ -115,5 +115,73 @@ class DividendApiTests {
         val json = assertThat(mvc.get().uri("/api/market/dividends?from=2030-01-01").exchange()).bodyJson()
         json.extractingPath("$.to").isEqualTo("2030-01-31")                    // 기본 30일
         json.extractingPath("$.items").asArray().isEmpty()
+    }
+
+    // ── 예상 배당 (#151) ─────────────────────────────────
+
+    /** 2026-12-01 ~ 2027-01-15 평일을 거래일로, 12/31 연말 휴장·1/1 신정은 휴장 */
+    private fun seedCalendar() {
+        var d = java.time.LocalDate.of(2026, 12, 1)
+        while (!d.isAfter(java.time.LocalDate.of(2027, 1, 15))) {
+            val open = d.dayOfWeek.value < 6 && !(d.monthValue == 12 && d.dayOfMonth == 31) && !(d.monthValue == 1 && d.dayOfMonth == 1)
+            jdbc.update("INSERT INTO trading_calendar (trade_date, is_open, note) VALUES (?, ?, ?)", d, open, if (open) "예상" else "예상·휴장")
+            d = d.plusDays(1)
+        }
+    }
+
+    private fun annualThreeYears(stockId: Int, amounts: List<String>) {
+        listOf(2023, 2024, 2025).zip(amounts).forEach { (y, a) ->
+            dividend(stockId, "$y-12-31", "$y-12-27", "ANNUAL", "CASH", y, a)
+        }
+    }
+
+    @Test
+    fun `3년 연속 12월 말 결산배당이면 올해를 예상으로, 금액은 비우고 작년 금액을 참고로`() {
+        seedCalendar()
+        val oci = stock("010060", "KR7010060002", "OCI홀딩스")
+        annualThreeYears(oci, listOf("3200", "3200", "3500"))
+        val json = assertThat(mvc.get().uri("/api/market/dividends?from=2026-12-28&to=2027-01-10").exchange()).bodyJson()
+        json.extractingPath("$.items[*].code").isEqualTo(listOf("010060"))
+        json.extractingPath("$.items[0].status").isEqualTo("EXPECTED")
+        json.extractingPath("$.items[0].recordDate").isEqualTo("2026-12-31")
+        json.extractingPath("$.items[0].exDividendDate").isEqualTo("2026-12-29")   // 12/31 연말 휴장 → 12/30 결제 → 12/29
+        json.extractingPath("$.items[0].perShare").isNull()
+        json.extractingPath("$.items[0].previousPerShare").isEqualTo(3500)
+        json.extractingPath("$.items[0].basis").isEqualTo("최근 3년 연속 12월 말 결산배당")
+    }
+
+    @Test
+    fun `기준일을 옮긴 회사, 이미 확정된 배당, 2년만 준 회사는 예상하지 않는다`() {
+        seedCalendar()
+        val moved = stock("000001", "KR7000001009", "기준일옮김")
+        annualThreeYears(moved, listOf("100", "100", "100"))
+        dividend(moved, "2026-02-20", "2026-02-19", "ANNUAL", "CASH", 2025, "100")   // 2023년 이후 월말 아닌 결산배당
+        val done = stock("000002", "KR7000002007", "이미확정")
+        annualThreeYears(done, listOf("200", "200", "200"))
+        dividend(done, "2026-12-31", "2026-12-29", "ANNUAL", "CASH", 2026, "250")
+        val short = stock("000003", "KR7000003005", "2년만")
+        dividend(short, "2024-12-31", "2024-12-27", "ANNUAL", "CASH", 2024, "50")
+        dividend(short, "2025-12-31", "2025-12-29", "ANNUAL", "CASH", 2025, "50")
+
+        val json = assertThat(mvc.get().uri("/api/market/dividends?from=2026-12-28&to=2027-01-10").exchange()).bodyJson()
+        json.extractingPath("$.items[*].code").isEqualTo(listOf("000002"))
+        json.extractingPath("$.items[0].status").isEqualTo("CONFIRMED")
+        json.extractingPath("$.items[0].perShare").isEqualTo(250)
+    }
+
+    @Test
+    fun `status로 확정만 또는 예상만`() {
+        seedCalendar()
+        val oci = stock("010060", "KR7010060002", "OCI홀딩스")
+        annualThreeYears(oci, listOf("3200", "3200", "3500"))
+        val done = stock("000002", "KR7000002007", "이미확정")
+        dividend(done, "2026-12-31", "2026-12-29", "ANNUAL", "CASH", 2026, "250")
+        val uri = "/api/market/dividends?from=2026-12-28&to=2027-01-10&status="
+        assertThat(mvc.get().uri(uri + "CONFIRMED").exchange()).bodyJson()
+            .extractingPath("$.items[*].code").isEqualTo(listOf("000002"))
+        assertThat(mvc.get().uri(uri + "EXPECTED").exchange()).bodyJson()
+            .extractingPath("$.items[*].code").isEqualTo(listOf("010060"))
+        assertThat(mvc.get().uri("/api/market/dividends?from=2026-12-28&to=2027-01-10").exchange()).bodyJson()
+            .extractingPath("$.items[*].status").isEqualTo(listOf("CONFIRMED", "EXPECTED"))   // 000002 → 010060 (종목코드 순)
     }
 }
