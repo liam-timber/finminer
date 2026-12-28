@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     # 넘으면 작업을 다음 날 아침으로 미룬다 (#141)
     dart_daily_budget: int = 19_000
 
+    # 공공데이터포털 (배당 #18 등). 그 작업을 돌릴 때만 필요. 일반 인증키(Decoding) 값을 그대로 넣는다
+    data_go_kr_service_key: SecretStr | None = None
+
     # 로그: text(로컬) 또는 json(서버 컨테이너, compose에서 지정). 접속 정보가 아니라 기본값을 둔다
     log_format: str = "text"
     log_level: str = "INFO"
@@ -62,7 +65,8 @@ class Settings(BaseSettings):
 
     def secret_values(self) -> list[str]:
         """로그 마스킹 대상."""
-        secrets = [self.postgres_password, self.redis_password, self.ls_app_key, self.ls_app_secret, self.dart_api_key]
+        secrets = [self.postgres_password, self.redis_password, self.ls_app_key, self.ls_app_secret, self.dart_api_key,
+                   self.data_go_kr_service_key]
         return [s.get_secret_value() for s in secrets if s is not None and s.get_secret_value()]
 
 

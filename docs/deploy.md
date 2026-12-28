@@ -80,7 +80,17 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    - 회로 차단기 (#137): 재시도까지 실패한 DART 호출이 연속 3번이면 2시간 쉬고, 그동안의 작업은 미룬다 (로그 `dart_breaker_open`). 손으로 풀려면 `redis-cli ... DEL rate:dart:breaker`
    - 중간에 멈춘 백필을 다시 넣을 때: `scripts/enqueue.sh backfill dart.disclosure --to today --missing` (아직 공시가 없는 회사만)
 
-8. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
+8. **배당 (#18)**: 공공데이터포털 주식배당정보 전체 (조건 없이 1만 건씩 8페이지, 1~2분). 백필과 매일 갱신이 같은 작업
+   ```bash
+   scripts/enqueue.sh datagokr.dividend
+   ```
+   - 우리 종목(ISIN)만, 일반배당만. 무배당·차등배당은 저장하지 않는다. 현금배당은 실제 금액이 있는 행만
+     (금액 없이 배당률만 있는 옛 행은 그 당시 액면을 알아야 해서 건너뜀. 로그 `dividend_summary`의 건너뜀 수)
+   - 배당락일 = 기준일 직전 거래일 (거래일 달력 #12 먼저). 결산·중간·분기 구분은 결산월과 기준일로 추정
+   - 하루 한도 1만 건(API마다), 예산 9,000. 넘거나 `22`면 다음 날 06:10으로 미룬다. 이용 조건: 공공누리 제2유형(상업적 이용 금지)
+   - 이후 평일 20:40 전체 다시 받기
+
+9. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
 ## 진행 확인
 
@@ -112,6 +122,7 @@ cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시
 | 평일 07:30 | `ls.stock_master` | 장 전. 신규 상장·종목명·시장 변경, 폐지(추정) |
 | 평일 18:30 | `ls.daily_price`, `ls.investor_flow` **최근 14일** (`lookback_days`) | 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
 | 평일 20:30 | DB 백업 | `pg_dump` → GCS. 수집 뒤, 종료 전 |
+| 평일 20:40 | `datagokr.dividend` | 배당 전체 다시 받기 (호출 8번, 1~2분, #18) |
 | 평일 21:00 | `collector.retry_failures` | 미해결 실패 재수집 |
 | 매일 23:00 | VM 종료 (GCP) | 워커는 하던 작업까지 하고 멈춤. 남은 작업은 큐에 남아 다음 날 이어서 |
 | 매일 04:00 | 데이터 디스크 스냅샷 (GCP) | VM 밖에서 찍혀 꺼져 있어도 됨 |
