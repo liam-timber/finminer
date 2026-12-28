@@ -214,7 +214,8 @@ class DividendQueryRepository(private val jdbc: JdbcClient) {
  * 예상 배당 (#151). 저장하지 않고 요청 때마다 확정 배당(dividend)의 패턴으로 계산한다.
  *
  * 규칙: 최근 [YEARS]개 연도 연속, 같은 종류(결산·중간·분기) 현금배당을 같은 달 말일 기준으로 준 상장 중 종목.
- * - 2023년 이후 결산배당 기준일이 월말이 아닌 종목은 기준일을 옮긴 것(배당 절차 개선)으로 보고 결산배당을 예상하지 않는다
+ * - 결산배당은 가장 최근 결산배당과 같은 달일 때만 예상한다 (#155). 기준일을 이듬해로 옮긴 회사(배당 절차 개선)는
+ *   12월 말 결산배당을 예상하지 않는다
  * - 예상 기준일 근처([CONFIRMED_BEFORE_DAYS]일 전 ~ [CONFIRMED_AFTER_DAYS]일 뒤)에 같은 종류 확정 배당이 있으면 예상하지 않는다
  * - 배당락일은 거래일 달력으로 계산 (#145, 미래는 공휴일 반영 예상 달력 #149). 달력 밖이면 내지 않는다
  */
@@ -222,7 +223,6 @@ object ExpectedDividends {
     const val YEARS = 3
     const val CONFIRMED_BEFORE_DAYS = 15L
     const val CONFIRMED_AFTER_DAYS = 120L
-    const val REFORM_YEAR = 2023
 
     data class CashRow(
         val stockId: Int,
@@ -258,11 +258,11 @@ object ExpectedDividends {
         val years = from.year..to.plusDays(15).year
         val out = mutableListOf<DividendScheduleItem>()
         for (rows in history.groupBy { it.stockId }.values) {
-            val reformed = rows.any { it.kind == DividendKind.ANNUAL && it.recordDate.year >= REFORM_YEAR && !it.recordDate.isMonthEnd() }
+            val latestAnnualMonth = rows.filter { it.kind == DividendKind.ANNUAL }.maxByOrNull { it.recordDate }?.recordDate?.monthValue
             val patterns = rows.filter { it.recordDate.isMonthEnd() }.groupBy { it.kind to it.recordDate.monthValue }
             for ((key, group) in patterns) {
                 val (kind, month) = key
-                if (kind == DividendKind.ANNUAL && reformed) continue
+                if (kind == DividendKind.ANNUAL && month != latestAnnualMonth) continue
                 val byYear = group.associateBy { it.recordDate.year }
                 for (year in years) {
                     if ((1..YEARS).any { byYear[year - it] == null }) continue

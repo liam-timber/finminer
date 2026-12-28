@@ -121,15 +121,48 @@ def rows(conn):
     (date(2025, 6, 30), 12, ("INTERIM", 2025)),
     (date(2025, 3, 31), 12, ("QUARTERLY", 2025)),
     (date(2025, 9, 30), 12, ("QUARTERLY", 2025)),
-    (date(2027, 2, 22), 12, ("ANNUAL", 2026)),     # 배당 절차 개선 뒤 늦은 결산배당 기준일
-    (date(2026, 4, 14), 12, ("ANNUAL", 2025)),
-    (date(2010, 4, 14), 12, ("QUARTERLY", 2010)),  # 2023년 전에는 늦은 결산배당으로 보지 않음
+    (date(2027, 2, 22), 12, ("QUARTERLY", 2027)),  # 다른 기준일을 보지 않으면 분기 (늦은 결산은 late_annual_dates)
     (date(2025, 3, 31), 3, ("ANNUAL", 2025)),      # 3월 결산
     (date(2024, 9, 30), 3, ("INTERIM", 2025)),     # 3월 결산의 중간 → 2025년 3월에 끝나는 사업연도
     (date(2024, 12, 31), None, ("ANNUAL", 2024)),  # 결산월 없으면 12월로
 ])
 def test_classify(record, month, expected):
     assert dv.classify(record, month) == expected
+
+
+def test_classify_late_annual_uses_previous_fiscal_year():
+    assert dv.classify(date(2027, 2, 22), 12, late_annual=True) == ("ANNUAL", 2026)
+    assert dv.classify(date(2026, 3, 31), 12, late_annual=True) == ("ANNUAL", 2025)
+    assert dv.classify(date(2025, 5, 20), 3, late_annual=True) == ("ANNUAL", 2025)   # 3월 결산
+
+
+def test_late_annual_dates_for_moved_year_end_dividend():
+    # 포스코홀딩스형 (#155): 2023년까지 12/31 결산, 2024년부터 결산배당 기준일을 이듬해 2월 말로, 분기배당은 그대로
+    posco = {date(2023, 3, 31): 12, date(2023, 6, 30): 12, date(2023, 9, 30): 12, date(2023, 12, 31): 12,
+             date(2024, 3, 31): 12, date(2024, 6, 30): 12, date(2024, 9, 30): 12,
+             date(2025, 2, 28): 12,                                   # 2024 결산 (월말)
+             date(2025, 3, 31): 12, date(2025, 6, 30): 12, date(2025, 9, 30): 12,
+             date(2026, 2, 27): 12}                                   # 2025 결산 (월말 아님)
+    # 12/31 결산을 하는 회사의 3/31 분기, 2023년 전 늦은 날짜는 해당 없음
+    samsung = {date(2024, 12, 31): 12, date(2025, 3, 31): 12, date(2025, 6, 30): 12}
+    old = {date(2010, 4, 14): 12}
+    # 결산배당만 하는 회사가 기준일을 3/31로 옮김 → 결산. 뒤이은 배당이 없으므로
+    annual_only = {date(2023, 12, 31): 12, date(2025, 3, 31): 12, date(2026, 3, 31): 12}
+    late = dv.late_annual_dates({"P": posco, "S": samsung, "O": old, "A": annual_only})
+    # 포스코 2023-03-31(직전 12/31 자료가 없어도)·2025-03-31은 뒤이은 분기배당이 있어 1분기 그대로
+    assert late == {("P", date(2025, 2, 28)), ("P", date(2026, 2, 27)),
+                    ("A", date(2025, 3, 31)), ("A", date(2026, 3, 31))}
+
+
+def test_to_dividends_counts_four_per_year_for_moved_year_end():
+    items = [item(SAMSUNG, d, "02", amount="500", cash_rate="10") for d in
+             ("20240331", "20240630", "20240930", "20250228", "20250331", "20250630", "20250930", "20260227")]
+    rows, _ = dv.to_dividends(items, {SAMSUNG: 1}, dv.TradingDays([]))
+    by_year = {}
+    for r in sorted(rows, key=lambda r: r.record_date):
+        by_year.setdefault(r.fiscal_year, []).append(r.dividend_kind)
+    assert by_year == {2024: ["QUARTERLY", "INTERIM", "QUARTERLY", "ANNUAL"],
+                       2025: ["QUARTERLY", "INTERIM", "QUARTERLY", "ANNUAL"]}
 
 
 def test_ex_dividend_date_moves_back_when_record_date_is_closed():

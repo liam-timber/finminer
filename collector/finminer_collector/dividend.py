@@ -23,7 +23,8 @@
   "기준일 직전 거래일"과 같고, 주말·휴장일이면 하루 앞당겨진다 (예: 2024-12-31 연말 휴장 → 12-27).
   달력 밖이면 NULL. 결제 주기가 달랐던 옛 시기에도 같은 규칙인지는 확인 필요.
 - dividend_kind·fiscal_year는 출처에 없어 결산월(stckStacMd)과 기준일로 추정한다 (classify).
-  배당 절차 개선(2023~) 뒤에는 결산배당 기준일이 2~3월일 수 있어 추정이 틀릴 수 있다. 공시와 연결하면 바로잡는다.
+  배당 절차 개선(2023~) 뒤에는 결산배당 기준일이 이듬해 2~3월일 수 있다: 같은 종목의 다른 기준일을 보고 판단한다
+  (late_annual_dates, #155). 여전히 추정이라 공시와 연결하면 바로잡는다.
 
 멱등: 매번 전체를 받아 uk_dividend로 upsert. 추정 규칙이 바뀌어 종류가 달라진 행은 같은 (종목, 기준일, 유형)의
 이 출처 행을 먼저 지운다. 출처가 다른 행(source ≠ DATA_GO_KR)은 건드리지 않는다.
@@ -86,22 +87,63 @@ def _num(v: Any) -> Decimal:
         return ZERO
 
 
-def classify(record: date, fiscal_month: int | None) -> tuple[str, int]:
+def _fiscal_month(v: Any) -> int:
+    s = str(v or "").strip()
+    return int(s) if s.isdigit() and 1 <= int(s) <= 12 else 12
+
+
+def previous_fiscal_end(record: date, fiscal_month: int) -> date:
+    """기준일 바로 전(당일 제외)의 결산일 (결산월 말일)."""
+    year = record.year if record.month > fiscal_month else record.year - 1
+    return date(year, fiscal_month, calendar.monthrange(year, fiscal_month)[1])
+
+
+def _months_after(end: date, months: int) -> date:
+    m = end.month - 1 + months
+    y, m = end.year + m // 12, m % 12 + 1
+    return date(y, m, calendar.monthrange(y, m)[1])
+
+
+def late_annual_dates(dates_by_stock: dict[str, dict[date, int]]) -> set[tuple[str, date]]:
+    """배당 절차 개선(2023~) 뒤 이듬해로 옮긴 결산배당 기준일 (#155). 종목 키 → {기준일: 결산월}.
+
+    2023년 이후 기준일 R에 대해, 직전 결산일 E 다음 1~4개월 안이고, E 당일 기준 배당이 없으며(결산일에 배당하지 않음),
+    그 기간 안에서 가장 이른 기준일이면 E 사업연도의 결산배당으로 본다. 월말이어도 (예: 포스코홀딩스 2/28).
+    같은 기간의 그 다음 기준일(예: 3/31 1분기)은 그대로 분기배당.
+    단, 결산 3개월 뒤 분기말(12월 결산의 3/31)은 1분기 배당일 수 있어, 같은 사업연도에 뒤이은 배당이 있으면
+    (분기배당 회사) 결산배당으로 보지 않는다.
+    """
+    out: set[tuple[str, date]] = set()
+    for key, dates in dates_by_stock.items():
+        ordered = sorted(dates)
+        for record in ordered:
+            if record.year < REFORM_YEAR:
+                continue
+            end = previous_fiscal_end(record, dates[record])
+            limit = _months_after(end, 4)
+            if end in dates or record > limit:
+                continue
+            if record != min(d for d in ordered if end < d <= limit):
+                continue
+            quarter_end = _months_after(end, 3)
+            if record == quarter_end and any(record < d <= _months_after(end, 12) for d in ordered):
+                continue
+            out.add((key, record))
+    return out
+
+
+def classify(record: date, fiscal_month: int | None, *, late_annual: bool = False) -> tuple[str, int]:
     """(dividend_kind, fiscal_year). 결산 연도는 결산이 끝나는 해로 붙인다.
 
-    gap = 기준일 월 - 결산월 (0~11)
-    - 0: 결산배당
-    - 1~4이면서 기준일이 월말이 아니고 2023년 이후: 배당 절차 개선 뒤 늦게 잡은 결산배당 (직전 결산)
-    - 6: 중간배당
-    - 그 밖 (3·9 등): 분기배당
+    - late_annual (late_annual_dates로 찾음): 직전 사업연도의 결산배당
+    - gap = 기준일 월 - 결산월 (0~11). 0: 결산배당, 6: 중간배당, 그 밖 (3·9 등): 분기배당
     """
     fm = fiscal_month if fiscal_month and 1 <= fiscal_month <= 12 else 12
+    if late_annual:
+        return "ANNUAL", previous_fiscal_end(record, fm).year
     gap = (record.month - fm) % 12
-    month_end = record.day == calendar.monthrange(record.year, record.month)[1]
     if gap == 0:
         return "ANNUAL", record.year
-    if 1 <= gap <= 4 and not month_end and record.year >= REFORM_YEAR:
-        return "ANNUAL", record.year if record.month > fm else record.year - 1
     fiscal_year = record.year if record.month <= fm else record.year + 1   # 기준일이 속한 사업연도의 결산 연도
     return ("INTERIM" if gap == 6 else "QUARTERLY"), fiscal_year
 
@@ -140,6 +182,14 @@ class Skipped:
 
 def to_dividends(items: Iterable[dict[str, Any]], stocks: dict[str, int],
                  days: TradingDays) -> tuple[list[Dividend], Skipped]:
+    items = list(items)
+    paid: dict[str, dict[date, int]] = {}
+    for item in items:   # 같은 종목의 배당 기준일을 먼저 모아 늦은 결산배당을 찾는다 (#155)
+        record = _date(item.get("dvdnBasDt"))
+        if record and str(item.get("stckDvdnRcd") or "").strip() in (STOCK_DIVIDEND, CASH_DIVIDEND, BOTH):
+            paid.setdefault(str(item.get("isinCd") or "").strip(), {})[record] = _fiscal_month(item.get("stckStacMd"))
+    late = late_annual_dates(paid)
+
     out: dict[tuple, Dividend] = {}
     skipped = Skipped()
     unmatched: set[str] = set()
@@ -158,8 +208,7 @@ def to_dividends(items: Iterable[dict[str, Any]], stocks: dict[str, int],
             skipped.unmatched_rows += 1
             unmatched.add(isin)
             continue
-        month = str(item.get("stckStacMd") or "").strip()
-        kind, fiscal_year = classify(record, int(month) if month.isdigit() else None)
+        kind, fiscal_year = classify(record, _fiscal_month(item.get("stckStacMd")), late_annual=(isin, record) in late)
         ex_date = days.ex_dividend_date(record)
 
         parts = []
