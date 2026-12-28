@@ -59,7 +59,7 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
      - t1305(기간별주가) 전 기간으로 기준가(`daily_price.base_price`)를 채우고 이벤트를 만든다. 초당 1건, 페이지 수가 일봉 백필과 같아 약 10시간 (t1305 한 번에 500일을 주는지 확인 필요)
      - t1305는 t8410·t1717과 호출 한도 버킷이 따로라, 다른 수집과 겹쳐도 서로 느려지지 않는다
      - 백필은 `job:backfill` 큐에 들어가고, 매일 수집(`job:collect`)이 언제나 먼저 처리된다 (#123). 18:30 수집이 밀리지 않으니 아무 때나 넣어도 된다
-     - VM 종료(21:30)에 걸리면 큐에 남아 다음 날 06:00에 이어서 돈다
+     - VM 종료(23:00)에 걸리면 큐에 남아 다음 날 06:00에 이어서 돈다
      - 결과: `price_adjustment_event` (BASE_PRICE: 기준가 / 전일 종가, 기준가가 없는 날만 LS_RATE). 검증 로그: `base_close_mismatch`(t1305 종가 ≠ 원주가), `adjust_rate_mismatch`(기준가 비율 ≠ LS rate), `adjust_summary`
 
 5. **DART 회사 매핑 (#125)**: `.env`에 `DART_API_KEY`를 넣고 `scripts/enqueue.sh dart.company --params '{"profile": "all"}'`
@@ -102,7 +102,7 @@ pull로 `deploy.sh` 자신이 바뀌면 같은 대상으로 새 버전을 다시
 
 ## 매일 일정 (KST)
 
-VM은 **평일 06:00에 켜지고 매일 21:30에 꺼진다** (GCP 인스턴스 일정 `finminer-dev-schedule`, `infra/`, #97). 24시간 대비 약 46% 가동.
+VM은 **평일 06:00에 켜지고 매일 23:00에 꺼진다** (GCP 인스턴스 일정 `finminer-dev-schedule`, `infra/`, #97·#138). 24시간 대비 약 51% 가동.
 cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시간에만 작업을 둔다. 등록은 `crontab deploy/crontab.example` (crontab 전체를 이 파일로 바꿈).
 
 | 시각 | 작업 | 비고 |
@@ -113,15 +113,15 @@ cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시
 | 평일 18:30 | `ls.daily_price`, `ls.investor_flow` **최근 14일** (`lookback_days`) | 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
 | 평일 20:30 | DB 백업 | `pg_dump` → GCS. 수집 뒤, 종료 전 |
 | 평일 21:00 | `collector.retry_failures` | 미해결 실패 재수집 |
-| 매일 21:30 | VM 종료 (GCP) | 워커는 하던 작업까지 하고 멈춤. 남은 작업은 큐에 남아 다음 날 이어서 |
+| 매일 23:00 | VM 종료 (GCP) | 워커는 하던 작업까지 하고 멈춤. 남은 작업은 큐에 남아 다음 날 이어서 |
 | 매일 04:00 | 데이터 디스크 스냅샷 (GCP) | VM 밖에서 찍혀 꺼져 있어도 됨 |
 
-**꺼져 있을 때 접속**: Mac에서 `gcloud compute instances start finminer-dev --zone asia-northeast3-c`. 그날 21:30에 다시 꺼진다.
+**꺼져 있을 때 접속**: Mac에서 `gcloud compute instances start finminer-dev --zone asia-northeast3-c`. 그날 23:00에 다시 꺼진다.
 
 **며칠 꺼져 있었으면**: 다음 수집이 최근 14일을 받으므로 2주 안의 공백은 자동으로 메워진다. 더 길면 손으로:
 `scripts/enqueue.sh ls.investor_flow --target-date today --params '{"lookback_days": 60}'`
 
-**긴 백필을 돌릴 때**: 21:30에 끊기지 않게 일정을 잠시 뺀다. `infra/__main__.py`에서 VM의 `resource_policies` 줄을 주석 처리하고 `pulumi up` → 백필 → 다시 되돌리고 `pulumi up`. 끊겨도 작업은 잃지 않지만(큐에 남음) 처리 중이던 종목은 처음부터 다시 한다.
+**긴 백필을 돌릴 때**: 23:00에 끊기지 않게 일정을 잠시 뺀다. `infra/__main__.py`에서 VM의 `resource_policies` 줄을 주석 처리하고 `pulumi up` → 백필 → 다시 되돌리고 `pulumi up`. 끊겨도 작업은 잃지 않지만(큐에 남음) 처리 중이던 종목은 처음부터 다시 한다.
 
 ## 로그
 
@@ -189,7 +189,7 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
 ```
 - VM에 외부 IP 없음. GCP 방화벽은 Google 로드밸런서·헬스체크 대역에서 8088만 허용
 - **증권사 시세 재배포 방지**: 약관 확인 전까지 IAP로 본인만
-- VM이 꺼진 시간(평일 21:30~06:00, 주말)에는 502. 로드밸런서 요금은 24시간 (월 약 $18~, 확인 필요)
+- VM이 꺼진 시간(평일 23:00~06:00, 주말)에는 502. 로드밸런서 요금은 24시간 (월 약 $18~, 확인 필요)
 
 ### 처음 한 번 (서버)
 
