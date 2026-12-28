@@ -231,16 +231,16 @@ gcp.compute.DiskResourcePolicyAttachment(
 # ───────────────────────── VM 자동 시작·종료 (#97) ─────────────────────────
 
 # 수집은 거래일 낮·저녁에만 한다 (07:30 종목 마스터, 18:30 일봉·수급, 20:30 백업, 21:00 실패 재수집).
-# 평일 06:00에 켜고 매일 21:30에 끈다 → 24시간 대비 약 46% 가동. 주말에 손으로 켜도 그날 밤 꺼진다.
+# 평일 06:00에 켜고 매일 23:00에 끈다 → 24시간 대비 약 51% 가동 (#138: 21:30 → 23:00, 저녁 작업 여유). 주말에 손으로 켜도 그날 밤 꺼진다.
 # 긴 백필을 돌릴 때는 아래 연결을 잠시 빼거나 종료 시각을 미룬다 (docs/deploy.md).
 vm_schedule = gcp.compute.ResourcePolicy(
     "finminer-dev-schedule",
     name="finminer-dev-schedule",
     region=region,
-    description="finminer-dev: 평일 06:00 시작, 매일 21:30 종료 (KST)",
+    description="finminer-dev: 평일 06:00 시작, 매일 23:00 종료 (KST)",
     instance_schedule_policy={
         "vm_start_schedule": {"schedule": "0 6 * * 1-5"},
-        "vm_stop_schedule": {"schedule": "30 21 * * *"},
+        "vm_stop_schedule": {"schedule": "0 23 * * *"},
         "time_zone": "Asia/Seoul",
     },
     opts=protect,
@@ -298,9 +298,8 @@ vm = gcp.compute.Instance(
     key_revocation_action_type="NONE",
     deletion_protection=True,
     deletion_policy="DELETE",
-    # 평일 06:00 시작, 매일 21:30 종료 (#97)
-    # 2026-12-27 밤만 잠시 해제: DART 공시 남은 회사 수집 (#138). 같은 날 자기 전에 다시 연결한다
-    # resource_policies=vm_schedule.self_link,
+    # 평일 06:00 시작, 매일 23:00 종료 (#97, #138)
+    resource_policies=vm_schedule.self_link,
     # 부팅 이미지 변경은 VM 교체를 일으키므로 무시
     opts=protected(ignore_changes=["bootDisk.initializeParams.image"], depends_on=[vm_schedule_agent_iam]),
 )
@@ -435,7 +434,7 @@ gcp.monitoring.AlertPolicy(
 # - 방화벽은 Google LB 프록시·헬스체크 대역(130.211.0.0/22, 35.191.0.0/16)에서 8088만 허용.
 # - 증권사 시세 재배포 방지: 약관 확인 전까지 IAP로 본인만 (CLAUDE.md 외부 데이터·약관).
 # - 비용: 전달 규칙 시간당 과금이라 VM이 꺼져 있어도 24시간 나간다 (월 약 $18~, 확인 필요).
-#   VM이 꺼진 시간(평일 21:30~06:00, 주말)에는 헬스체크 실패로 502.
+#   VM이 꺼진 시간(평일 23:00~06:00, 주말)에는 헬스체크 실패로 502.
 
 iap_api = gcp.projects.Service(
     "iap-api",
