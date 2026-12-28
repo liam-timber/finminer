@@ -18,7 +18,7 @@ import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
 import java.time.LocalDate
 
-/** 종목 목록(#118)·검색·상세 (#21). 사용자 웹(finminer-web)이 쓴다. 계약은 OpenAPI 명세(/v3/api-docs). */
+/** 종목 목록(#118)·검색·상세 (#21)·배당 (#147). 사용자 웹(finminer-web)이 쓴다. 계약은 OpenAPI 명세(/v3/api-docs). */
 @Tag(name = "종목")
 @RestController
 @RequestMapping("/api/stocks")
@@ -27,6 +27,7 @@ class StockController(
     private val queries: StockQueryRepository,
     private val flows: InvestorFlowQueryRepository,
     private val adjustments: PriceAdjustmentRepository,
+    private val dividends: DividendQueryRepository,
 ) {
 
     @Operation(
@@ -133,6 +134,33 @@ class StockController(
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "기간이 너무 깁니다. 한 번에 최대 $MAX_BARS 일까지 (기간을 나눠 요청하세요)")
         }
         return InvestorFlowResponse(code = stockCode, days = result.days)
+    }
+
+    @Operation(
+        summary = "배당 이력",
+        description = "종목의 배당, 기준일 오름차순 (같은 날은 현금 → 주식). 기본은 전체 기간 (1980년대부터, 종목당 수백 건 이하). " +
+            "yearly는 결산 연도별 합계 (현금 원/주, 주식배당 주당 교부 주식 수 따로). " +
+            "주의: 현금배당은 출처에 금액이 있는 것만 있어, 금액 없이 배당률만 있던 옛 배당(대부분 2001년 이전)은 빠져 있다. " +
+            "결산·중간·분기 구분과 결산 연도는 결산월·기준일로 추정한 값. 일반배당만 (차등배당 제외). " +
+            "출처: 공공데이터포털 금융위원회_주식배당정보 (공공누리 제2유형).",
+    )
+    @GetMapping("/{code}/dividends")
+    fun dividends(
+        @Parameter(description = "종목코드 (6자리)", example = "005930")
+        @PathVariable @Pattern(regexp = CODE_PATTERN) code: String,
+        @Parameter(description = "기준일 시작 (기본: 처음부터)", example = "2020-01-01")
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) from: LocalDate?,
+        @Parameter(description = "기준일 끝 (기본: 끝까지)", example = "2026-12-31")
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) to: LocalDate?,
+    ): DividendHistoryResponse {
+        val stockCode = code.uppercase()
+        val stockId = queries.findStockId(stockCode)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "종목을 찾을 수 없습니다: $code")
+        if (from != null && to != null && from.isAfter(to)) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "from($from)이 to($to)보다 늦습니다")
+        }
+        val items = dividends.findByStock(stockId, from, to)
+        return DividendHistoryResponse(code = stockCode, items = items, yearly = DividendQueryRepository.yearly(items))
     }
 
     /** 0.0200000000 → 0.02, 50.0000000000 → 50 (5E+1처럼 지수 표기가 되지 않게) */
