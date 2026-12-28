@@ -8,7 +8,7 @@
 # 꺼져 있는 시간(23:00~06:00, 주말)에 걸린 작업은 실행되지 않으므로 모든 작업을 켜져 있는 시간에 둔다.
 #
 #   06:00 VM 시작 → 06:30 로그 정리 → 07:30 종목 마스터 → 07:40 DART 회사 매핑
-#   18:30 일봉·수급 (약 50분) → 일봉이 끝나면 수정주가 계수 (약 50분) → 20:00 DART 공시 목록 → 20:30 DB 백업 → 21:00 실패 재수집 → 23:00 VM 종료
+#   18:30 일봉·수급 (약 50분) → 일봉이 끝나면 수정주가 계수 (약 50분) → 20:00 DART 공시 목록 → 20:30 DB 백업 → 20:40 배당(전체, 호출 8번) → 21:00 실패 재수집 → 23:00 VM 종료
 #   (데이터 디스크 스냅샷 04:00은 GCP가 VM 밖에서 찍는다. 꺼져 있어도 된다)
 
 PATH=/usr/local/bin:/usr/bin:/bin
@@ -35,6 +35,10 @@ PATH=/usr/local/bin:/usr/bin:/bin
 
 # DB 백업: 수집이 끝난 뒤, VM이 꺼지기 전 (pg_dump → /mnt/data/backup → GCS)
 30 20 * * 1-5  /home/liam/app/backup/pg_backup.sh >> /home/liam/app/backup/backup.log 2>&1
+
+# 배당 (#18): 공공데이터포털 주식배당정보 전체를 다시 받아 upsert (호출 8번, 1~2분). 매번 전체라 순서와 상관없지만
+# 배당락일(기준일 직전 거래일)이 그날 갱신된 거래일 달력을 쓰도록 일봉 뒤에 둔다
+40 20 * * 1-5  /home/liam/dev/finminer/scripts/enqueue.sh datagokr.dividend
 
 # 실패 재수집: 하루 한 번. 남은 실패는 다음 날 수집(최근 14일)이 다시 받는다
 0 21 * * 1-5   /home/liam/dev/finminer/scripts/enqueue.sh collector.retry_failures
