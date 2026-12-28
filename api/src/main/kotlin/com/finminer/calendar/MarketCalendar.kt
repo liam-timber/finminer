@@ -23,7 +23,7 @@ data class MarketDay(
     val date: LocalDate,
     /** 거래일이면 true */
     val open: Boolean,
-    /** 미래 날짜의 예상값 (주말만 뺀 값, 공휴일 미반영, #12). 일봉이 들어오면 실제값으로 바뀐다 */
+    /** 미래 날짜의 예상값 (주말과 신정·연말 휴장만 뺀 값, 그 밖의 공휴일 미반영, #12·#145). 일봉이 들어오면 실제값으로 바뀐다 */
     val estimated: Boolean,
     /** 휴장 사유 (주말·휴장) 또는 예상 표시. 거래일이면 보통 null */
     val note: String?,
@@ -68,7 +68,7 @@ class MarketCalendarController(
     @Operation(
         summary = "거래일 달력",
         description = "날짜별 거래일 여부. 기본은 오늘(KST)부터 $DEFAULT_DAYS 일, 최대 $MAX_DAYS 일. " +
-            "과거는 실제 거래 기준(일봉이 있는 날), 미래는 주말만 뺀 예상값이라 공휴일이 반영되지 않는다 (estimated=true).",
+            "과거는 실제 거래 기준(일봉이 있는 날), 미래는 주말과 신정·연말 휴장만 뺀 예상값이라 그 밖의 공휴일이 반영되지 않는다 (estimated=true).",
     )
     @GetMapping("/calendar")
     fun calendar(

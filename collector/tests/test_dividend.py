@@ -91,7 +91,7 @@ def seed(conn):
             "INSERT INTO stock (stock_code, isin, name, market, stock_type, source) VALUES (%s, %s, %s, 'KOSPI', %s, 'LS') "
             "RETURNING id", (code, isin, code, stype)).fetchone()[0]
     d, days = date(1990, 1, 1), []
-    while d <= date(2027, 12, 31):          # 평일을 거래일로 (12/31은 휴장처럼 빼서 배당락일 계산을 시험)
+    while d <= date(2027, 12, 31):          # 평일을 거래일로, 12/31은 연말 휴장 (배당락일이 앞당겨지는지 시험, #145)
         days.append((d, d.weekday() < 5 and not (d.month == 12 and d.day == 31)))
         d += timedelta(days=1)
     conn.execute("INSERT INTO trading_calendar (trade_date, is_open) SELECT * FROM unnest(%s::date[], %s::boolean[])",
@@ -132,11 +132,14 @@ def test_classify(record, month, expected):
     assert dv.classify(record, month) == expected
 
 
-def test_previous_trading_day_outside_calendar_is_none():
-    days = dv.TradingDays([date(2024, 12, 27), date(2024, 12, 30), date(2025, 1, 2)])
-    assert days.previous_before(date(2024, 12, 31)) == date(2024, 12, 30)
-    assert days.previous_before(date(2024, 12, 30)) == date(2024, 12, 27)
-    assert days.previous_before(date(2024, 12, 27)) is None and days.previous_before(date(2025, 1, 3)) is None
+def test_ex_dividend_date_moves_back_when_record_date_is_closed():
+    # 2024-12-26(목)·27(금)·30(월) 거래, 12-31(화) 연말 휴장, 2025-01-01 신정, 01-02(목) 거래 (#145)
+    days = dv.TradingDays([date(2024, 12, 26), date(2024, 12, 27), date(2024, 12, 30), date(2025, 1, 2)])
+    assert days.ex_dividend_date(date(2024, 12, 31)) == date(2024, 12, 27)   # 휴장일 기준일: 마지막 결제일 12-30의 전날
+    assert days.ex_dividend_date(date(2024, 12, 30)) == date(2024, 12, 27)   # 거래일 기준일: 바로 전 거래일
+    assert days.ex_dividend_date(date(2024, 12, 29)) == date(2024, 12, 26)   # 일요일 기준일: 금요일 결제 → 목요일
+    assert days.ex_dividend_date(date(2024, 12, 26)) is None                 # 앞에 거래일이 없음
+    assert days.ex_dividend_date(date(2025, 1, 3)) is None                   # 달력 밖
 
 
 # ── 작업 ──────────────────────────────────────────────
@@ -155,13 +158,13 @@ def test_handler_maps_rows_and_is_idempotent(pool, clean_tables, redis_client, g
     assert (result.total_count, result.success_count) == (10, 7) and again.success_count == 7
     d = Decimal
     assert first == [
-        (SAMSUNG, date(2024, 12, 31), "ANNUAL", "CASH", 2024, date(2024, 12, 30), date(2025, 4, 17), d("361"), d("361"), "DATA_GO_KR"),
+        (SAMSUNG, date(2024, 12, 31), "ANNUAL", "CASH", 2024, date(2024, 12, 27), date(2025, 4, 17), d("361"), d("361"), "DATA_GO_KR"),
         (SAMSUNG, date(2025, 6, 30), "INTERIM", "CASH", 2025, date(2025, 6, 27), date(2025, 8, 20), d("361"), d("361"), "DATA_GO_KR"),
         (SAMSUNG, date(2025, 9, 30), "QUARTERLY", "CASH", 2025, date(2025, 9, 29), None, d("361"), d("361"), "DATA_GO_KR"),
-        (SAMSUNG_PREF, date(2024, 12, 31), "ANNUAL", "CASH", 2024, date(2024, 12, 30), None, d("361.5"), d("361.5"), "DATA_GO_KR"),
-        (CELLTRION, date(2022, 12, 31), "ANNUAL", "STOCK", 2022, date(2022, 12, 30), date(2023, 4, 10), d("0.005"), d("0.5"), "DATA_GO_KR"),
-        (CELLTRION, date(2024, 12, 31), "ANNUAL", "CASH", 2024, date(2024, 12, 30), date(2025, 4, 23), d("750"), d("750"), "DATA_GO_KR"),
-        (CELLTRION, date(2024, 12, 31), "ANNUAL", "STOCK", 2024, date(2024, 12, 30), date(2025, 4, 14), d("0.05"), d("5"), "DATA_GO_KR"),
+        (SAMSUNG_PREF, date(2024, 12, 31), "ANNUAL", "CASH", 2024, date(2024, 12, 27), None, d("361.5"), d("361.5"), "DATA_GO_KR"),
+        (CELLTRION, date(2022, 12, 31), "ANNUAL", "STOCK", 2022, date(2022, 12, 29), date(2023, 4, 10), d("0.005"), d("0.5"), "DATA_GO_KR"),
+        (CELLTRION, date(2024, 12, 31), "ANNUAL", "CASH", 2024, date(2024, 12, 27), date(2025, 4, 23), d("750"), d("750"), "DATA_GO_KR"),
+        (CELLTRION, date(2024, 12, 31), "ANNUAL", "STOCK", 2024, date(2024, 12, 27), date(2025, 4, 14), d("0.05"), d("5"), "DATA_GO_KR"),
     ]
 
 

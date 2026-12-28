@@ -67,7 +67,7 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    - 결과: `company`, `stock.company_id`. 종목 → 회사는 N:1 (보통주·우선주가 같은 회사). 못 찾은 종목은 로그 `company_unmatched`(예시 포함)
 
 6. **거래일 달력 (#12)**: `scripts/enqueue.sh calc.trading_calendar` (DB만 읽음, 몇 초). 이후 매일 일봉 뒤 자동
-   - 과거는 일봉이 있는 날 = 거래일, 미래(내년 말까지)는 주말만 뺀 예상값 (`note = '예상'`, 공휴일 미반영)
+   - 과거는 일봉이 있는 날 = 거래일, 미래(내년 말까지)는 주말과 신정·연말 휴장(12월 마지막 평일)만 뺀 예상값 (`note = '예상…'`, 그 밖의 공휴일 미반영, #145)
 
 7. **DART 공시 목록 (#16)**: 회사마다 2001년부터 (백필 큐, 회사 약 2,700개)
    ```bash

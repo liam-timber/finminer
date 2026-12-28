@@ -18,8 +18,10 @@
   공시 목록(#16)의 배당결정 공시와 연결해 채운다. 이 출처에는 공시 시점이 없다.
 
 파생 값
-- ex_dividend_date = 기준일 직전 거래일 (trading_calendar, #12). 달력 밖이면 NULL.
-  지금 결제(T+2) 기준이다. 결제 주기가 달랐던 옛 시기에도 같은 규칙인지는 확인 필요.
+- ex_dividend_date (#145): 결제가 T+2라 기준일 당일 또는 그 이전의 마지막 거래일(마지막 결제일)까지 결제가
+  끝나야 배당을 받는다 → 배당락일 = 마지막 결제일의 직전 거래일 (trading_calendar, #12). 기준일이 거래일이면
+  "기준일 직전 거래일"과 같고, 주말·휴장일이면 하루 앞당겨진다 (예: 2024-12-31 연말 휴장 → 12-27).
+  달력 밖이면 NULL. 결제 주기가 달랐던 옛 시기에도 같은 규칙인지는 확인 필요.
 - dividend_kind·fiscal_year는 출처에 없어 결산월(stckStacMd)과 기준일로 추정한다 (classify).
   배당 절차 개선(2023~) 뒤에는 결산배당 기준일이 2~3월일 수 있어 추정이 틀릴 수 있다. 공시와 연결하면 바로잡는다.
 
@@ -105,7 +107,7 @@ def classify(record: date, fiscal_month: int | None) -> tuple[str, int]:
 
 
 class TradingDays:
-    """기준일 → 직전 거래일. 달력을 한 번 읽어 메모리에서 찾는다."""
+    """기준일 → 배당락일. 달력을 한 번 읽어 메모리에서 찾는다."""
 
     def __init__(self, open_days: Iterable[date]) -> None:
         self._days = sorted(open_days)
@@ -114,11 +116,12 @@ class TradingDays:
     def load(cls, conn: psycopg.Connection) -> TradingDays:
         return cls(r[0] for r in conn.execute("SELECT trade_date FROM trading_calendar WHERE is_open").fetchall())
 
-    def previous_before(self, d: date) -> date | None:
-        """d 직전(d 제외) 거래일. 달력 범위 밖(첫 거래일 이전, 마지막 날 이후)이면 None."""
-        if not self._days or d <= self._days[0] or d > self._days[-1]:
+    def ex_dividend_date(self, record: date) -> date | None:
+        """(기준일 이하 마지막 거래일)의 직전 거래일. 달력 범위 밖(마지막 날 이후, 앞에 거래일이 두 개 없음)이면 None."""
+        if not self._days or record > self._days[-1]:
             return None
-        return self._days[bisect.bisect_left(self._days, d) - 1]
+        settle = bisect.bisect_right(self._days, record) - 1   # 기준일 이하 마지막 거래일의 위치
+        return self._days[settle - 1] if settle >= 1 else None
 
 
 @dataclass
@@ -157,7 +160,7 @@ def to_dividends(items: Iterable[dict[str, Any]], stocks: dict[str, int],
             continue
         month = str(item.get("stckStacMd") or "").strip()
         kind, fiscal_year = classify(record, int(month) if month.isdigit() else None)
-        ex_date = days.previous_before(record)
+        ex_date = days.ex_dividend_date(record)
 
         parts = []
         if code in (CASH_DIVIDEND, BOTH):
