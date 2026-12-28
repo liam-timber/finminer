@@ -9,8 +9,10 @@
 # 2) postgres·redis 기동, 정상(healthy)까지 대기
 # 3) Flyway로 스키마 적용 (공통: 수집기·API 모두 이 스키마를 쓴다)
 # 4) 대상에 따라 수집기 이미지 빌드·워커 재시작 / API·웹 빌드·재시작·gateway
+# 5) 빌드가 남긴 것 정리 (#156): 이름표 없는 옛 이미지, 빌드 캐시는 최근 2GB만 (다음 빌드가 느려지지 않게).
+#    배포마다 루트 디스크(/var/lib/containerd)에 쌓였다 (12/28 빌드 캐시 6.3GB)
 #
-# 데이터 볼륨은 건드리지 않는다 (down -v, volume rm 금지).
+# 데이터 볼륨은 건드리지 않는다 (down -v, volume rm, prune --volumes 금지).
 set -euo pipefail
 
 # 전부 함수 안에 둬서 bash가 파일을 끝까지 읽은 뒤 실행한다 (실행 중에 파일이 바뀌어도 섞이지 않게).
@@ -101,6 +103,12 @@ main() {
     step "웹·API (#109)"
     echo "finminer-web이 없거나 Dockerfile이 없어 웹·API는 건너뜀: $web_dir (docs/deploy.md 웹 배포)"
   fi
+
+  step "정리 (#156)"
+  # 볼륨은 건드리지 않는다: image prune(이름표 없는 이미지만)과 builder prune(빌드 캐시)만
+  docker image prune -f
+  docker builder prune -f --keep-storage 2GB
+  df -h / | tail -1
 
   step "상태"
   docker compose --profile collector --profile app ps
