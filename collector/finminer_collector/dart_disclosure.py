@@ -143,7 +143,8 @@ def market_windows(start: date, end: date) -> list[tuple[date, date]]:
 
 # ── 작업 핸들러 ─────────────────────────────────────────
 
-client_factory: Callable[[JobContext], DartClient] = lambda ctx: DartClient(ctx.redis, ctx.settings)  # noqa: E731
+client_factory: Callable[[JobContext], DartClient] = lambda ctx: DartClient(  # noqa: E731
+    ctx.redis, ctx.settings, backfill=ctx.backfill)
 
 
 @register(JOB_TYPE)

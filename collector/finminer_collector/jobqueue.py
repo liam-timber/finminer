@@ -123,12 +123,14 @@ def seconds_until_kst(hour: int, minute: int = 0, now: datetime | None = None) -
 class JobContext:
     """핸들러에 넘기는 실행 환경. 대상을 여러 개 처리하는 작업은 대상마다 checkpoint()로 커밋한다 (#133)."""
 
-    def __init__(self, conn, run_id: int, job: Job, redis_client: redis.Redis, settings: Settings) -> None:
+    def __init__(self, conn, run_id: int, job: Job, redis_client: redis.Redis, settings: Settings,
+                 *, backfill: bool = False) -> None:
         self.conn = conn
         self.run_id = run_id
         self.job = job
         self.redis = redis_client
         self.settings = settings
+        self.backfill = backfill   # 백필 큐(job:backfill)에서 꺼낸 작업 (#179: DART 예산을 낮게)
 
     def record_failure(self, target_key: str, *, tr_id: str | None = None,
                        error_code: str | None = None, error_message: str | None = None) -> None:
@@ -394,7 +396,8 @@ class Worker:
                 add_log_context(run_id=run_id)
                 log.info("작업 시작 %s (target_date=%s)", job.type, job.target_date, extra={"event": "job_start"})
 
-                ctx = JobContext(conn, run_id, job, q.client, self.settings)
+                ctx = JobContext(conn, run_id, job, q.client, self.settings,
+                                 backfill=self.backfill_queue is not None and q is self.backfill_queue)
                 result = handler(ctx, job.params) or JobResult()
                 runs.resolve_failures(conn, retry_failure_ids(job, WHOLE_JOB))
                 runs.finish_run(conn, run_id, status="SUCCESS",

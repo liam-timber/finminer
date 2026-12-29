@@ -191,3 +191,41 @@ def test_success_resets_consecutive_failures(redis_client, dart_settings):
         else:
             client.company("00126380")
     assert redis_client.ttl(BREAKER_KEY) < 0              # 차단기 닫힘
+
+
+# ── 백필 예산 (#179) ────────────────────────────────────
+
+def test_backfill_client_stops_at_lower_budget_and_daily_keeps_going(redis_client, dart_settings):
+    settings2 = dart_settings.model_copy(update={"dart_daily_budget": 5, "dart_backfill_budget": 2})
+    backfill = client_with(redis_client, settings2, ok_company)
+    backfill._budget = 2   # client_with는 backfill=False로 만든다: 같은 계산을 직접 확인
+    assert DartClient(redis_client, settings2, http=httpx.Client(), backfill=True)._budget == 2
+    assert DartClient(redis_client, settings2, http=httpx.Client())._budget == 5
+    for _ in range(2):
+        backfill.company("00126380")
+    with pytest.raises(DartBudgetExceeded, match="백필 하루 호출 예산 2건|하루 호출 예산 2건"):
+        backfill.company("00126380")
+    daily = client_with(redis_client, settings2, ok_company)        # 같은 하루 카운터(3건 사용)
+    daily.company("00126380")
+    daily.company("00126380")                                        # 5건까지 매일 수집은 계속
+    with pytest.raises(DartBudgetExceeded):
+        daily.company("00126380")
+
+
+def test_worker_marks_backfill_jobs(redis_client, settings, pool):
+    seen = []
+
+    def handler(ctx, params):
+        seen.append((params["q"], ctx.backfill))
+        return JobResult()
+
+    collect = JobQueue(redis_client, settings)
+    backfill = JobQueue(redis_client, settings, settings.job_backfill_stream)
+    for q in (collect, backfill):
+        q.ensure_group()
+    collect.enqueue(Job(type="demo.mark", params={"q": "collect"}))
+    backfill.enqueue(Job(type="demo.mark", params={"q": "backfill"}))
+    worker = Worker(collect, pool, {"demo.mark": handler}, consumer="w", backfill_queue=backfill)
+    worker.run_once(block_ms=100)
+    worker.run_once(block_ms=100)
+    assert seen == [("collect", False), ("backfill", True)]          # 우선 큐 먼저, 백필 표시
