@@ -97,13 +97,14 @@ def test_handler_full_then_recent_matches_full(pool, clean_tables, redis_client,
         sid = seed(conn)
         run(conn, redis_client, settings)
         first = stored(conn)
-        # 다음 날 일봉이 하나 더 들어옴 → 지문이 바뀌어(행 수) 전체 / 그 뒤 그대로면 최근만
+        # 다음 날 일봉이 하나 더 들어옴 → 최근 구간만 다시 (#171: 새 날만으로는 전체를 다시 하지 않음)
         last = first[-1][0]
         conn.execute("""INSERT INTO daily_price (stock_id, trade_date, open_price, high_price, low_price, close_price,
                                                  volume, source) VALUES (%s, %s, 1, 1, 1, 60000, 100, 'LS')""",
                      (sid, last + timedelta(days=3)))
         conn.commit()
-        run(conn, redis_client, settings)
+        assert pa.process(conn, sid)[0] == "recent"
+        conn.commit()
         after_new_day = stored(conn)
         assert pa.process(conn, sid)[0] == "recent"                 # 입력이 그대로면 최근 45일만
         conn.commit()
@@ -130,3 +131,34 @@ def test_dividend_change_triggers_full_recompute(pool, clean_tables, redis_clien
     assert after[date(2026, 3, 30)][7] == 400
     assert after[date(2026, 3, 30)][9] > before[date(2026, 3, 30)][9]       # 지수가 올라감
     assert after[date(2026, 3, 27)] == before[date(2026, 3, 27)]             # 배당락 전날까지 그대로
+
+
+def test_only_changes_before_recent_window_trigger_full(pool, clean_tables, redis_client, settings):
+    """#171: 최근 45일 안의 변화(새 배당·일봉 정정)는 최근만, 그 앞의 변화(옛 일봉 추가·새 수정 이벤트)는 전체."""
+    with pool.connection() as conn:
+        sid = seed(conn)
+        run(conn, redis_client, settings)
+        last = stored(conn)[-1][0]
+        recent_day = last - timedelta(days=7)
+        conn.execute("""INSERT INTO dividend (stock_id, fiscal_year, dividend_kind, dividend_type, record_date,
+                                              ex_dividend_date, dividend_per_share, source)
+                        VALUES (%s, 2026, 'QUARTERLY', 'CASH', %s, %s, 100, 'DATA_GO_KR')""", (sid, last, recent_day))
+        conn.execute("UPDATE daily_price SET close_price = close_price + 10 WHERE stock_id = %s AND trade_date = %s",
+                     (sid, last))
+        conn.commit()
+        assert pa.process(conn, sid)[0] == "recent"           # 최근 배당·최근 정정 → 최근만
+        conn.commit()
+        recent_rows = stored(conn)
+        assert pa.process(conn, sid, full=True)[0] == "full"
+        conn.commit()
+        assert stored(conn) == recent_rows                    # 최근만 다시 한 결과 = 전체 결과
+        conn.execute("""INSERT INTO daily_price (stock_id, trade_date, open_price, high_price, low_price, close_price,
+                                                 volume, source) VALUES (%s, '2025-12-30', 1, 1, 1, 49000, 100, 'LS')""",
+                     (sid,))                                  # 옛 구간 백필
+        conn.commit()
+        assert pa.process(conn, sid)[0] == "full"
+        conn.commit()
+        conn.execute("""INSERT INTO price_adjustment_event (stock_id, event_date, ratio, ratio_error, method, source)
+                        VALUES (%s, %s, 2, 0, 'BASE_PRICE', 'LS')""", (sid, last))   # 최근 새 이벤트도 과거 전체를 바꿈
+        conn.commit()
+        assert pa.process(conn, sid)[0] == "full"
