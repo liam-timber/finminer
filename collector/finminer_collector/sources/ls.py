@@ -45,8 +45,10 @@ RETRY_MAX_ATTEMPTS = 6
 RETRY_BASE_SEC = 2.0
 RETRY_MAX_SEC = 60.0
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
-# 호출 한도 초과 응답. LS 명세에 코드가 없어 메시지로 판단한다 (실제 rsp_cd는 로그로 확인 필요)
-RATE_LIMITED_MSG = re.compile(r"초당|전송\s*건수|요청\s*건수|TPS", re.IGNORECASE)
+# 호출 한도 초과 응답. LS 명세에 코드가 없어 메시지·코드로 판단한다.
+# 실측 (#166): HTTP 500 + {"rsp_cd": "IGW00201", "rsp_msg": "호출 거래건수를 초과하였습니다."}
+RATE_LIMITED_MSG = re.compile(r"초당|전송\s*건수|요청\s*건수|거래\s*건수|TPS", re.IGNORECASE)
+RATE_LIMITED_CODES = frozenset({"IGW00201"})
 # 공용 토큰을 "내가 쓴 토큰과 같을 때만" 지운다. 여러 워커가 동시에 실패해도 다른 워커가 방금 받은 새 토큰을 지우지 않게 (#126)
 _DELETE_IF_EQUAL_LUA = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
@@ -101,6 +103,20 @@ class _Http500(LsRetryableError):
     def __init__(self, message: str, token: str) -> None:
         super().__init__(message)
         self.token = token
+
+
+def _rate_limited_body(response: httpx.Response) -> str | None:
+    """응답 본문이 호출 한도 초과면 그 내용 (아니면 None). HTTP 상태와 상관없이 본다 (#166: 500으로 온다)."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    code, msg = str(body.get("rsp_cd") or ""), str(body.get("rsp_msg") or "")
+    if code in RATE_LIMITED_CODES or (msg and RATE_LIMITED_MSG.search(msg)):
+        return f"{code} {msg}".strip()
+    return None
 
 
 def _body_summary(response: httpx.Response) -> str:
@@ -200,6 +216,7 @@ class LsClient:
         """TR 한 번 호출. in_block은 {"<tr_cd>InBlock": {...}} 형태의 요청 본문.
 
         일시 오류는 기다렸다가 다시 보낸다. 401과 처음 만난 500은 토큰을 한 번 새로 받아 다시 보낸다
+        (단, 본문이 호출 한도 초과(IGW00201 등)인 500은 토큰과 상관없어 기다렸다 다시 보낸다, #166)
         (재시도 횟수에 넣지 않음). LS는 무효가 된 토큰에 401 대신 500을 주기도 한다 (#126: 12/25 07시부터 전부 500,
         새 토큰으로는 정상). 새 토큰으로도 500이면 진짜 서버 오류로 보고 기다렸다 다시 보낸다.
         """
@@ -259,6 +276,9 @@ class LsClient:
         if response.status_code == 401:
             raise _TokenExpired(token)
         if response.status_code == 500:
+            limited = _rate_limited_body(response)
+            if limited:   # 한도 초과는 토큰 문제가 아니다: 토큰을 다시 받지 않고 기다렸다 다시 보낸다 (#166)
+                raise LsRetryableError(f"호출 한도 초과 응답 (HTTP 500) {limited}")
             raise _Http500(f"HTTP 500 {_body_summary(response)}".strip(), token)
         if response.status_code in RETRYABLE_STATUS:
             raise LsRetryableError(f"HTTP {response.status_code} {_body_summary(response)}".strip())

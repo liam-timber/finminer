@@ -129,14 +129,17 @@ def test_missing_ls_settings_fail_fast(redis_client, settings):
 # ── 일시 오류 재시도 ────────────────────────────────────
 
 class FlakyLs:
-    """정해 둔 오류를 차례로 낸 뒤 성공하는 가짜 LS. 오류 항목: 상태 코드(int), 예외, 본문(dict), "badjson"."""
+    """정해 둔 오류를 차례로 낸 뒤 성공하는 가짜 LS. 오류 항목: 상태 코드(int), 예외, 본문(dict), "badjson",
+    (상태 코드, 본문) 튜플."""
 
     def __init__(self, failures) -> None:
         self.failures = list(failures)
         self.tr_requests = 0
+        self.tokens_issued = 0
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/oauth2/token":
+            self.tokens_issued += 1
             return httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
         self.tr_requests += 1
         if self.failures:
@@ -145,6 +148,8 @@ class FlakyLs:
                 raise failure
             if isinstance(failure, int):
                 return httpx.Response(failure, json={})
+            if isinstance(failure, tuple):
+                return httpx.Response(failure[0], json=failure[1])
             if failure == "badjson":
                 return httpx.Response(200, content=b"<html>gateway</html>")
             return httpx.Response(200, json=failure)
@@ -181,6 +186,17 @@ def test_rate_limited_response_is_retried(redis_client, ls_settings):
     sleeps: list[float] = []
     _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
     assert flaky.tr_requests == 3 and len(sleeps) == 2
+
+
+def test_rate_limited_500_does_not_refresh_token(redis_client, ls_settings):
+    """#166 실측: HTTP 500 + IGW00201 "호출 거래건수를 초과하였습니다." → 토큰을 다시 받지 않고 기다렸다 다시."""
+    limited = (500, {"rsp_cd": "IGW00201", "rsp_msg": "호출 거래건수를 초과하였습니다."})
+    flaky = FlakyLs([limited, limited, (500, {"rsp_cd": "IGW00999", "rsp_msg": "거래건수 초과"})])
+    sleeps: list[float] = []
+    response = _flaky_client(redis_client, ls_settings, flaky, sleeps).call("t1717", {"t1717InBlock": {}})
+    assert response.body["rsp_cd"] == "00000"
+    assert flaky.tokens_issued == 1                  # 처음 한 번만 (재발급 없음)
+    assert flaky.tr_requests == 4 and len(sleeps) == 3
 
 
 def test_gives_up_after_max_attempts(redis_client, ls_settings):
