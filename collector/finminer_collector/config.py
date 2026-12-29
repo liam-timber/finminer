@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     # DART 하루 호출 예산 (#135). 개인 키 한도는 하루 2만 건(83종 API 합산, DART 공지)이라 그보다 낮게 두고,
     # 넘으면 작업을 다음 날 아침으로 미룬다 (#141)
     dart_daily_budget: int = 19_000
+    # 백필 큐 작업이 쓸 수 있는 DART 하루 사용량 (#179). 나머지(약 3,000)는 매일 공시·재무 수집용
+    dart_backfill_budget: int = 16_000
 
     # 공공데이터포털 (배당 #18 등). 그 작업을 돌릴 때만 필요. 일반 인증키(Decoding) 값을 그대로 넣는다
     data_go_kr_service_key: SecretStr | None = None

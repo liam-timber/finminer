@@ -36,7 +36,7 @@ from typing import Any
 
 import psycopg
 
-from .dart_disclosure import CORRECTION_PREFIX
+from . import dart_disclosure  # 모듈로 가져온다: dart_disclosure → jobs → 이 모듈 순서로 import될 때 순환을 피함
 from .jobqueue import DeferJob, JobContext, JobResult
 from .jobparams import resolve_range
 from .jobs import register
@@ -82,7 +82,7 @@ class Report:
 
 def parse_report_name(name: str, fiscal_month: int) -> tuple[str, date, int] | None:
     """'[기재정정]분기보고서 (2024.09)' → (Q3, 2024-09-30, 2024). 정기보고서가 아니면 None."""
-    m = REPORT_NAME.match(CORRECTION_PREFIX.sub("", name).strip())
+    m = REPORT_NAME.match(dart_disclosure.CORRECTION_PREFIX.sub("", name).strip())
     if not m:
         return None
     kind, year, month = m.group(1), int(m.group(2)), int(m.group(3))
@@ -236,7 +236,8 @@ def fetch(client: DartClient, report: Report) -> tuple[str, list[dict[str, Any]]
 
 # ── 작업 핸들러 ─────────────────────────────────────────
 
-client_factory: Callable[[JobContext], DartClient] = lambda ctx: DartClient(ctx.redis, ctx.settings)  # noqa: E731
+client_factory: Callable[[JobContext], DartClient] = lambda ctx: DartClient(  # noqa: E731
+    ctx.redis, ctx.settings, backfill=ctx.backfill)
 
 
 @register(JOB_TYPE)

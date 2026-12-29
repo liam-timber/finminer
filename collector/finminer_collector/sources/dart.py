@@ -7,6 +7,7 @@
 - 12/26·12/27의 연결 시간 초과는 DART의 제한이 아니라 우리 Cloud NAT 포트 부족이었다 (#141, NAT 로그 DROPPED).
   DART는 응답마다 연결을 끊어(Connection: close) 호출마다 NAT 포트를 쓴다. NAT 포트를 늘려 고쳤고,
   그 전에 원인을 잘못 보고 낮춘 속도(#135 초당 2건 → #137 초당 1건)는 그대로 두었다
+- 백필 큐 작업은 dart_backfill_budget(기본 16,000)까지만 쓴다 (#179). 남는 몫은 매일 공시·재무 수집용
 - 하루 호출 예산(dart_daily_budget, 기본 19,000): Redis rate:dart:daily:<KST 날짜>로 세고, 넘거나 DART가 020(요청 제한
   초과)을 주면 DartBudgetExceeded(DeferJob) → 작업을 실패로 치지 않고 다음 날 06:10(KST)으로 미룬다
 - 일시 오류(5xx·연결 오류)는 같은 출처로 최대 6번 재시도한다 (2·4·8·16·32초). 키 오류는 재시도하지 않는다
@@ -114,13 +115,16 @@ class DartClient(SourceAdapter):
     ALLOWED_PATHS = frozenset({"/corpCode.xml", "/company.json", "/list.json", "/fnlttSinglAcntAll.json"})
 
     def __init__(self, redis_client: redis.Redis, settings: Settings, http: httpx.Client | None = None,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep, *, backfill: bool = False) -> None:
         if settings.dart_api_key is None or not settings.dart_api_key.get_secret_value():
             raise RuntimeError("DART_API_KEY가 없습니다 (.env)")
         self._key = settings.dart_api_key.get_secret_value()
         self._sleep = sleep
         self._redis = redis_client
-        self._budget = settings.dart_daily_budget
+        # 백필 작업은 낮은 한도까지만 써서 매일 수집 몫을 남긴다 (#179). 사용량은 같은 하루 카운터로 센다
+        self._budget = min(settings.dart_backfill_budget, settings.dart_daily_budget) if backfill \
+            else settings.dart_daily_budget
+        self._budget_name = "백필 " if backfill else ""
         super().__init__(redis_client,
                          http or httpx.Client(base_url=BASE_URL, timeout=httpx.Timeout(60.0, connect=10.0)))
 
@@ -131,7 +135,7 @@ class DartClient(SourceAdapter):
         if used == 1:
             self._redis.expire(key, 2 * 86400)
         if used > self._budget:
-            raise DartBudgetExceeded(f"DART 하루 호출 예산 {self._budget}건 초과")
+            raise DartBudgetExceeded(f"DART {self._budget_name}하루 호출 예산 {self._budget}건 초과")
 
     def _check_breaker(self) -> None:
         ttl = self._redis.ttl(BREAKER_KEY)
