@@ -61,15 +61,22 @@ data class Dividend(
     /** 결산·중간·분기 (추정) */
     val kind: DividendKind,
     val type: DividendType,
-    /** 주당 배당: 현금은 원, 주식은 주당 교부 주식 수 (unit) */
+    /** 주당 배당: 현금은 원, 주식은 주당 교부 주식 수 (unit). 그 당시 1주 기준 원본 */
     val perShare: BigDecimal,
     val unit: DividendUnit,
+    /**
+     * 현금배당만: 지금 주식 기준 금액 = perShare × 배당락일의 수정 계수 (#174). 액면분할 전 배당도 지금 배당과 비교할 수 있다
+     * (예: 삼성전자 2004 결산 5,000원 → 2018년 50:1 분할 뒤 기준 100원). 수정 계수가 아직 없으면 null. 주식배당은 null
+     */
+    val adjustedPerShare: BigDecimal? = null,
 )
 
 data class FiscalYearDividend(
     val fiscalYear: Int,
-    /** 그 결산 연도 현금배당 합계 (원/주). 결산·중간·분기 합 */
+    /** 그 결산 연도 현금배당 합계 (원/주, 그 당시 1주 기준). 결산·중간·분기 합 */
     val cashPerShare: BigDecimal,
+    /** 같은 합계를 지금 주식 기준으로 (#174). 그해 현금배당 중 하나라도 수정 계수가 없으면 null */
+    val adjustedCashPerShare: BigDecimal? = null,
     /** 합계에 들어간 현금배당 수 (분기배당이면 보통 4) */
     val cashCount: Int,
     /** 그 결산 연도 주식배당 합계 (주당 교부 주식 수). 없으면 null */
@@ -114,14 +121,24 @@ data class DividendScheduleResponse(
 @Repository
 class DividendQueryRepository(private val jdbc: JdbcClient) {
 
+    /**
+     * 수정 배당금(#174)의 계수는 배당락일, 그 종목이 그날 거래하지 않았으면 다음 거래일의 adjust_factor
+     * (총수익 계산 calc.price_adjusted가 배당을 반영하는 날과 같다). 종목당 배당은 수백 건 이하라 LATERAL로 충분
+     */
     fun findByStock(stockId: Int, from: LocalDate?, to: LocalDate?): List<Dividend> = jdbc.sql(
         """
-        SELECT record_date, ex_dividend_date, payment_date, fiscal_year, dividend_kind, dividend_type, dividend_per_share
-        FROM dividend
-        WHERE stock_id = :id
-          AND (CAST(:from AS date) IS NULL OR record_date >= :from)
-          AND (CAST(:to AS date) IS NULL OR record_date <= :to)
-        ORDER BY record_date, dividend_type
+        SELECT d.record_date, d.ex_dividend_date, d.payment_date, d.fiscal_year, d.dividend_kind, d.dividend_type,
+               d.dividend_per_share, f.adjust_factor
+        FROM dividend d
+        LEFT JOIN LATERAL (
+            SELECT a.adjust_factor FROM daily_price_adjusted a
+            WHERE a.stock_id = d.stock_id AND d.dividend_type = 'CASH' AND a.trade_date >= d.ex_dividend_date
+            ORDER BY a.trade_date LIMIT 1
+        ) f ON true
+        WHERE d.stock_id = :id
+          AND (CAST(:from AS date) IS NULL OR d.record_date >= :from)
+          AND (CAST(:to AS date) IS NULL OR d.record_date <= :to)
+        ORDER BY d.record_date, d.dividend_type
         """.trimIndent(),
     ).param("id", stockId).param("from", from).param("to", to).query { rs, _ -> dividend(rs) }.list()
 
@@ -179,6 +196,8 @@ class DividendQueryRepository(private val jdbc: JdbcClient) {
 
     private fun dividend(rs: ResultSet): Dividend {
         val type = DividendType.valueOf(rs.getString("dividend_type"))
+        val perShare = rs.getBigDecimal("dividend_per_share")
+        val factor = rs.getBigDecimal("adjust_factor")
         return Dividend(
             recordDate = rs.getObject("record_date", LocalDate::class.java),
             exDividendDate = rs.getObject("ex_dividend_date", LocalDate::class.java),
@@ -186,8 +205,13 @@ class DividendQueryRepository(private val jdbc: JdbcClient) {
             fiscalYear = rs.getInt("fiscal_year"),
             kind = DividendKind.valueOf(rs.getString("dividend_kind")),
             type = type,
-            perShare = plainDecimal(rs.getBigDecimal("dividend_per_share")),
+            perShare = plainDecimal(perShare),
             unit = unitOf(type),
+            adjustedPerShare = if (type == DividendType.CASH && factor != null) {
+                plainDecimal(perShare.multiply(factor).setScale(2, java.math.RoundingMode.HALF_UP))
+            } else {
+                null
+            },
         )
     }
 
@@ -202,6 +226,8 @@ class DividendQueryRepository(private val jdbc: JdbcClient) {
                 FiscalYearDividend(
                     fiscalYear = year,
                     cashPerShare = plainDecimal(cash.fold(BigDecimal.ZERO) { acc, d -> acc + d.perShare }),
+                    adjustedCashPerShare = cash.takeIf { c -> c.isNotEmpty() && c.all { it.adjustedPerShare != null } }
+                        ?.let { c -> plainDecimal(c.fold(BigDecimal.ZERO) { acc, d -> acc + d.adjustedPerShare!! }) },
                     cashCount = cash.size,
                     stockPerShare = stock.takeIf { it.isNotEmpty() }
                         ?.let { s -> plainDecimal(s.fold(BigDecimal.ZERO) { acc, d -> acc + d.perShare }) },

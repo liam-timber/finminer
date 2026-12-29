@@ -45,7 +45,7 @@ class DividendApiTests {
 
     @AfterEach
     fun clean() {
-        jdbc.execute("TRUNCATE dividend, trading_calendar, stock, company RESTART IDENTITY CASCADE")
+        jdbc.execute("TRUNCATE daily_price_adjusted, dividend, trading_calendar, stock, company RESTART IDENTITY CASCADE")
     }
 
     private fun stock(code: String, isin: String, name: String): Int = jdbc.queryForObject(
@@ -115,6 +115,37 @@ class DividendApiTests {
         val json = assertThat(mvc.get().uri("/api/market/dividends?from=2030-01-01").exchange()).bodyJson()
         json.extractingPath("$.to").isEqualTo("2030-01-31")                    // 기본 30일
         json.extractingPath("$.items").asArray().isEmpty()
+    }
+
+    // ── 수정 배당금 (#174) ───────────────────────────────
+
+    private fun factor(stockId: Int, date: String, factor: String) = jdbc.update(
+        """INSERT INTO daily_price_adjusted (stock_id, trade_date, adjust_factor, adj_close, total_return_index)
+           VALUES (?, CAST(? AS date), ?, 1, 1)""",
+        stockId, date, BigDecimal(factor),
+    )
+
+    @Test
+    fun `수정 배당금은 배당락일의 수정 계수를 곱한 지금 주식 기준 금액`() {
+        dividend(samsung, "2004-12-31", "2004-12-29", "ANNUAL", "CASH", 2004, "5000")   // 2018년 50:1 분할 전
+        factor(samsung, "2004-12-30", "0.02")          // 배당락일(12/29)에 거래 행이 없으면 다음 거래일의 계수
+        listOf("2024-03-28", "2024-06-27", "2024-09-27", "2024-12-27").forEach { factor(samsung, it, "1") }
+        factor(celltrion, "2024-12-27", "1")
+        // 2025-03-28(삼성 2025 1분기 배당락)은 아직 계산 전 → null
+
+        val json = assertThat(mvc.get().uri("/api/stocks/005930/dividends").exchange()).bodyJson()
+        json.extractingPath("$.items[0].recordDate").isEqualTo("2004-12-31")
+        json.extractingPath("$.items[0].perShare").isEqualTo(5000)             // 원본은 그대로
+        json.extractingPath("$.items[0].adjustedPerShare").isEqualTo(100)      // 5,000 × 0.02
+        json.extractingPath("$.items[4].adjustedPerShare").isEqualTo(363)
+        json.extractingPath("$.items[5].adjustedPerShare").isNull()            // 계수 없음
+        json.extractingPath("$.yearly[0].adjustedCashPerShare").isEqualTo(100)
+        json.extractingPath("$.yearly[1].adjustedCashPerShare").isEqualTo(1446)
+        json.extractingPath("$.yearly[2].adjustedCashPerShare").isNull()       // 2025: 계수 없는 배당이 있음
+
+        val cell = assertThat(mvc.get().uri("/api/stocks/068270/dividends").exchange()).bodyJson()
+        cell.extractingPath("$.items[0].adjustedPerShare").isEqualTo(750)
+        cell.extractingPath("$.items[1].adjustedPerShare").isNull()            // 주식배당은 비율이라 없음
     }
 
     // ── 예상 배당 (#151) ─────────────────────────────────
