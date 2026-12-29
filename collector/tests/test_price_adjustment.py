@@ -134,6 +134,31 @@ def test_unflagged_small_base_difference_is_not_an_event():
     assert decision.ignored == [d[1], d[2]]
 
 
+def flagged_price(d, close, base, rate, jongchk):
+    return pa.PriceRow(d, close, base, jongchk, Decimal(rate), 1000)
+
+
+def test_flagged_small_difference_without_reason_bit_is_not_an_event():
+    """#164 실측 014160 2002-10-08: 15원 → 기준가 16원, LS rate 6.67%·수정구분 0x40000000 (사유 비트 없음)."""
+    d = weekdays(date(2002, 10, 7), 5)
+    rows = [price(d[0], 15, 15),
+            flagged_price(d[1], 16, 16, "6.67", 0x40000000),     # 사유 없음 + 1원 → 무시
+            flagged_price(d[2], 18, 18, "12.50", 0x40000050),    # 0x50도 아래 4비트 0 + 2원 → 무시
+            flagged_price(d[3], 19, 19, "5.56", 0x40000001),     # 권리락 비트 → 이벤트 (저가주 실제 권리락)
+            flagged_price(d[4], 10, 10, "-47.37", 0x40000000)]   # 9원 차이 → 사유 비트 없어도 이벤트
+    decision = pa.events_from(rows, d[1])
+    assert [e.event_date for e in decision.events] == [d[3], d[4]]
+    assert decision.ignored == [d[1], d[2]]
+
+
+def test_rate_disagreement_still_uses_rate_even_for_small_difference():
+    """기준가는 1원 차이인데 LS rate는 -50%: 기준가 자료가 틀린 것으로 보고 rate (이 규칙과 상관없이)."""
+    d = weekdays(date(2003, 3, 3), 2)
+    rows = [price(d[0], 20, 20), flagged_price(d[1], 10, 21, "-50.00", 0x40000000)]
+    decision = pa.events_from(rows, d[1])
+    assert [(e.method, e.ratio) for e in decision.events] == [("LS_RATE", Decimal("0.5000000000"))]
+
+
 # ── 가짜 LS 서버 ────────────────────────────────────────
 
 class FakeT1305:
