@@ -71,7 +71,8 @@ ALLOWED_TRS: dict[str, TrSpec] = {
     "t9945": TrSpec("t9945", "/stock/market-data", RateLimit(capacity=1, refill_per_sec=1.8)),  # 종목 마스터
     "t8410": TrSpec("t8410", "/stock/chart", RateLimit(capacity=1, refill_per_sec=0.9)),        # 일·주·월봉
     "t1717": TrSpec("t1717", "/stock/frgr-itt", RateLimit(capacity=1, refill_per_sec=0.9)),     # 투자자별 매매
-    "t1305": TrSpec("t1305", "/stock/market-data", RateLimit(capacity=1, refill_per_sec=0.9)),  # 기간별주가 (기준가, #20)
+    # t1305는 0.9건으로도 혼자 돌 때 15~30초에 한 번 한도 초과(IGW00201)가 나서 0.7건(약 1.43초 간격)으로 (#168)
+    "t1305": TrSpec("t1305", "/stock/market-data", RateLimit(capacity=1, refill_per_sec=0.7)),  # 기간별주가 (기준가, #20)
 }
 
 
