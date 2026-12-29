@@ -57,6 +57,10 @@ data class DailyBar(
     val close: BigDecimal,
     /** 수정주가면 수정 거래량 (원 거래량 ÷ 수정 계수) */
     val volume: Long?,
+    /** adjusted=true만: 하루 총수익률 (현금배당 포함, 소수). 첫 거래일은 null (#159) */
+    val dailyReturn: BigDecimal? = null,
+    /** adjusted=true만: 총수익 지수 (첫 거래일 = 1, 현금배당 재투자) (#159) */
+    val totalReturnIndex: BigDecimal? = null,
 )
 
 /** 수정주가 이벤트 (#20). 이 날보다 앞선 가격에 ratio를 곱했다. */
@@ -70,7 +74,8 @@ data class AdjustmentEvent(
 
 data class DailyBarsResponse(
     val code: String,
-    /** false = 원주가 (분할·증자일에 가격이 끊긴다), true = 수정주가 */
+    /** false = 원주가 (분할·증자일에 가격이 끊긴다), true = 수정주가.
+     *  adjusted=true로 요청해도 그 종목의 수정주가가 아직 계산되지 않았으면 원주가를 주고 false */
     val adjusted: Boolean,
     /** 날짜 오름차순 */
     val bars: List<DailyBar>,

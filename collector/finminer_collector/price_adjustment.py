@@ -1,7 +1,7 @@
 """기준가와 수정주가 계수 (LS t1305 → daily_price.base_price, price_adjustment_event, #20).
 
 수정주가 = 원주가 × (그 날보다 뒤에 있는 이벤트 ratio의 곱). 이 모듈은 이벤트(날짜, ratio)만 만든다.
-계산은 API가 읽을 때 한다 (docs/erd/erd.dbml price_adjustment_event).
+계산은 calc.price_adjusted가 daily_price_adjusted에 저장하고 API는 그 테이블을 읽는다 (#159).
 
 - 기준가 = t1305 종가 - 전일대비(부호 포함). 평소엔 전일 종가와 같고, 다르면 권리락·분할·병합 등 이벤트.
   ratio = 기준가 / 전일 종가 (거래소 수정 계수 정의, 원 단위 정수 나눗셈이라 반올림 오차 없음) → BASE_PRICE.

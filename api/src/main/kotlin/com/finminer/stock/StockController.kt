@@ -72,7 +72,11 @@ class StockController(
         description = "일봉, 날짜 오름차순. Lightweight Charts에 바로 넣는 형식. " +
             "기본은 최근 거래일까지 1년. 최대 $MAX_BARS 개 (1985년부터 전체도 들어감). " +
             "adjusted=false(기본): 원주가, 분할·증자일에 가격이 끊긴다. " +
-            "adjusted=true: 수정주가 (분할·병합·증자 반영, 현금배당 미반영, 소수 둘째 자리). 거래량도 수정. " +
+            "adjusted=true: 수정주가 (분할·병합·증자 반영, 소수 둘째 자리, 거래량도 수정)와 총수익 " +
+            "(dailyReturn: 현금배당 포함 하루 수익률, totalReturnIndex: 첫 거래일 = 1, 배당 재투자). " +
+            "수집기가 매일 저녁 계산해 두는 값이라 그날 일봉이 들어온 직후(20:40 전)에는 마지막 날이 빠질 수 있다. " +
+            "그 종목이 아직 계산되지 않았으면 원주가를 주고 adjusted=false. " +
+            "2001년 이전은 금액 없는 현금배당이 빠져 총수익이 실제보다 낮다. " +
             "수정주가는 오늘 기준이라 과거 시점에 몰랐던 이벤트가 반영돼 있다 (가격 수준 조건엔 원주가).",
     )
     @GetMapping("/{code}/daily")
@@ -97,11 +101,16 @@ class StockController(
         }
         if (!adjusted) return DailyBarsResponse(code = stockCode, adjusted = false, bars = result.bars)
 
+        val adjustedBars = queries.findAdjustedBars(result.stockId, result.from, result.to, MAX_BARS)
+        if (adjustedBars.isEmpty() && result.bars.isNotEmpty()) {
+            // 아직 계산되지 않은 종목 (예: #170 014160): 원주가를 adjusted=false로
+            return DailyBarsResponse(code = stockCode, adjusted = false, bars = result.bars)
+        }
         val events = adjustments.findEvents(result.stockId)
         return DailyBarsResponse(
             code = stockCode,
             adjusted = true,
-            bars = PriceAdjustment.apply(result.bars, events),
+            bars = adjustedBars,
             adjustments = events
                 .filter { !it.date.isBefore(result.from) && !it.date.isAfter(result.to) }
                 .map { AdjustmentEvent(it.date, plain(it.ratio), it.method) },
