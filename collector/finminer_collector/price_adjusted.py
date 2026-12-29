@@ -11,8 +11,12 @@
 - total_return_index: 첫 거래일 = 1, 날마다 (1 + daily_return)을 곱한다 (현금배당 재투자).
   수익률·지수 모두 날마다 저장 자릿수(소수 12자리)로 반올림해 이어 곱한다 (증분 = 전체가 정확히 같게, 오차 무시 수준)
 
-증분 (price_adjusted_state): 종목마다 입력 지문(수정 이벤트, 현금배당, 일봉 행 수·첫날)을 저장한다.
-지문이 같으면 최근 RECENT_DAYS일만 다시 계산하고(일봉은 매일 최근 14일을 다시 받는다), 다르면 그 종목 전체.
+증분 (price_adjusted_state): 종목마다 입력 지문을 저장한다. 지문이 같으면 최근 RECENT_DAYS일만 다시 계산하고
+(일봉은 매일 최근 14일을 다시 받는다), 다르면 그 종목 전체.
+지문은 **최근 구간보다 앞(기준 시점 = 마지막 계산일 − RECENT_DAYS)의 입력**만으로 만든다 (#171). 최근 구간은 어차피
+매일 다시 계산하므로, 새 날이 붙거나 최근 배당이 생긴 것만으로는 전체를 다시 하지 않는다.
+- 수정 이벤트: 전부 (새 이벤트는 과거 전체의 수정 계수를 바꾼다)
+- 현금배당: 기준 시점 앞의 배당락만 / 일봉: 기준 시점 앞의 행 수·첫날·종가 합 (옛 구간 재수집·백필)
 수정 이벤트는 매일 최근 구간을 지우고 다시 넣어서 시각(created_at)으로는 변경을 알 수 없다.
 
 데이터 주의: 2001년 이전은 금액 없는 현금배당이 빠져 지수가 실제보다 낮다 (배당 2단계 전).
@@ -137,8 +141,8 @@ def load_prices(conn: psycopg.Connection, stock_id: int, since: date | None = No
     return [Price(*r) for r in rows]
 
 
-def load_inputs(conn: psycopg.Connection, stock_id: int) -> tuple[list[tuple[date, Decimal]], list[tuple[date, Decimal]], str]:
-    """(수정 이벤트, 현금배당(배당락일·금액), 입력 지문)."""
+def load_inputs(conn: psycopg.Connection, stock_id: int) -> tuple[list[tuple[date, Decimal]], list[tuple[date, Decimal]]]:
+    """(수정 이벤트, 현금배당(배당락일·금액))."""
     events = [(d, r) for d, r in conn.execute(
         "SELECT event_date, ratio FROM price_adjustment_event WHERE stock_id = %s ORDER BY event_date",
         (stock_id,)).fetchall()]
@@ -146,14 +150,21 @@ def load_inputs(conn: psycopg.Connection, stock_id: int) -> tuple[list[tuple[dat
         """SELECT ex_dividend_date, dividend_per_share FROM dividend
            WHERE stock_id = %s AND dividend_type = 'CASH' AND ex_dividend_date IS NOT NULL
            ORDER BY ex_dividend_date, record_date""", (stock_id,)).fetchall()]
-    count, first = conn.execute("SELECT count(*), min(trade_date) FROM daily_price WHERE stock_id = %s",
-                                (stock_id,)).fetchone()
+    return events, dividends
+
+
+def fingerprint(conn: psycopg.Connection, stock_id: int, events: Sequence[tuple[date, Decimal]],
+                dividends: Sequence[tuple[date, Decimal]], cutoff: date) -> str:
+    """기준 시점(cutoff) 앞의 입력 지문 (#171). 수정 이벤트는 전부, 배당·일봉은 cutoff 앞만."""
+    count, first, close_sum = conn.execute(
+        "SELECT count(*), min(trade_date), sum(close_price) FROM daily_price WHERE stock_id = %s AND trade_date < %s",
+        (stock_id, cutoff)).fetchone()
     text = "|".join([
         ",".join(f"{d}:{r.normalize()}" for d, r in events),
-        ",".join(f"{d}:{a.normalize()}" for d, a in dividends),
-        f"{count}:{first}",
+        ",".join(f"{d}:{a.normalize()}" for d, a in dividends if d < cutoff),
+        f"{count}:{first}:{close_sum}",
     ])
-    return events, dividends, hashlib.sha256(text.encode()).hexdigest()
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 COLUMNS = ["trade_date", "adjust_factor", "adj_open", "adj_high", "adj_low", "adj_close", "adj_volume",
@@ -183,11 +194,11 @@ def save(conn: psycopg.Connection, stock_id: int, rows: Sequence[Row], since: da
 
 def process(conn: psycopg.Connection, stock_id: int, *, full: bool = False) -> tuple[str, int]:
     """종목 하나. (방식 'full'·'recent'·'empty', 쓴 행 수)."""
-    events, dividends, input_hash = load_inputs(conn, stock_id)
+    events, dividends = load_inputs(conn, stock_id)
     state = conn.execute("SELECT input_hash, last_trade_date FROM price_adjusted_state WHERE stock_id = %s",
                          (stock_id,)).fetchone()
-    if not full and state and state[0] == input_hash:
-        restart = state[1] - timedelta(days=RECENT_DAYS)
+    restart = state[1] - timedelta(days=RECENT_DAYS) if state else None
+    if not full and state and state[0] == fingerprint(conn, stock_id, events, dividends, restart):
         anchor = conn.execute(
             """SELECT a.trade_date, p.close_price, a.total_return_index FROM daily_price_adjusted a
                JOIN daily_price p ON p.stock_id = a.stock_id AND p.trade_date = a.trade_date
@@ -196,13 +207,16 @@ def process(conn: psycopg.Connection, stock_id: int, *, full: bool = False) -> t
         if anchor:
             prices = load_prices(conn, stock_id, anchor[0] + timedelta(days=1))
             rows = compute(prices, events, dividends, anchor=(anchor[0], anchor[1], anchor[2]))
-            save(conn, stock_id, rows, anchor[0] + timedelta(days=1), input_hash)
+            last = rows[-1].trade_date if rows else state[1]
+            save(conn, stock_id, rows, anchor[0] + timedelta(days=1),
+                 fingerprint(conn, stock_id, events, dividends, last - timedelta(days=RECENT_DAYS)))
             return "recent", len(rows)
     prices = load_prices(conn, stock_id)
     if not prices:
         return "empty", 0
     rows = compute(prices, events, dividends)
-    save(conn, stock_id, rows, None, input_hash)
+    save(conn, stock_id, rows, None,
+         fingerprint(conn, stock_id, events, dividends, rows[-1].trade_date - timedelta(days=RECENT_DAYS)))
     return "full", len(rows)
 
 

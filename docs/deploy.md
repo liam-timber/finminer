@@ -96,7 +96,7 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    scripts/enqueue.sh calc.price_adjusted --params '{"stock_codes": ["005930"]}'   # 시험
    scripts/enqueue.sh calc.price_adjusted                                           # 전 종목 (첫 실행은 전부 전체 계산)
    ```
-   - 이후 평일 20:40 배당 뒤 자동 (`then`). 입력 지문이 같은 종목은 최근 45일만, 바뀐 종목(새 분할·배당 등)은 전체
+   - 이후 평일 20:40 배당 뒤 자동 (`then`). 최근 45일보다 앞의 입력이 같은 종목은 최근 45일만, 과거가 바뀐 종목(새 수정 이벤트, 옛 배당 정정, 옛 일봉 재수집)만 전체 (#171)
    - 지문과 상관없이 다시: `--params '{"full": true}'`
    - 현금배당은 배당락일에 반영, 주식배당은 수정 계수에 있어 제외. 2001년 이전은 금액 없는 배당이 빠져 지수가 낮다
 
