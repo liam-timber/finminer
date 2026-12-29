@@ -123,6 +123,34 @@ class StockQueryRepository(private val jdbc: JdbcClient) {
         return DailyBarsResult(stock.id, start, end, bars)
     }
 
+    /**
+     * 수정주가·총수익 (#159). 수집기 calc.price_adjusted가 만든 daily_price_adjusted를 읽는다 (계산은 수집기 한 곳).
+     * 가격은 소수 둘째 자리로 반올림해 응답한다 (테이블은 넷째 자리). limit보다 많으면 limit + 1개.
+     */
+    fun findAdjustedBars(stockId: Int, from: java.time.LocalDate, to: java.time.LocalDate, limit: Int): List<DailyBar> =
+        jdbc.sql(
+            """
+            SELECT trade_date, adj_open, adj_high, adj_low, adj_close, adj_volume, daily_return, total_return_index
+            FROM daily_price_adjusted
+            WHERE stock_id = :id AND trade_date BETWEEN :from AND :to
+            ORDER BY trade_date
+            LIMIT :limit
+            """.trimIndent(),
+        ).param("id", stockId).param("from", from).param("to", to).param("limit", limit + 1)
+            .query { rs, _ ->
+                fun price(name: String) = rs.getBigDecimal(name)?.setScale(2, RoundingMode.HALF_UP)
+                DailyBar(
+                    time = rs.getObject("trade_date", java.time.LocalDate::class.java),
+                    open = price("adj_open"),
+                    high = price("adj_high"),
+                    low = price("adj_low"),
+                    close = price("adj_close")!!,
+                    volume = rs.getObject("adj_volume") as Long?,
+                    dailyReturn = rs.getBigDecimal("daily_return")?.let(::plainDecimal),
+                    totalReturnIndex = rs.getBigDecimal("total_return_index")?.let(::plainDecimal),
+                )
+            }.list()
+
     private fun bar(rs: ResultSet) = Bar(
         date = rs.getObject("trade_date", java.time.LocalDate::class.java),
         open = rs.getObject("open_price") as Int?,

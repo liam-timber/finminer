@@ -43,7 +43,7 @@ class StockApiTests {
 
     @AfterEach
     fun clean() {
-        jdbc.execute("TRUNCATE price_adjustment_event, daily_investor_flow, daily_price, stock, company RESTART IDENTITY CASCADE")
+        jdbc.execute("TRUNCATE daily_price_adjusted, price_adjustment_event, daily_investor_flow, daily_price, stock, company RESTART IDENTITY CASCADE")
         index.refresh()
     }
 
@@ -247,8 +247,8 @@ class StockApiTests {
     }
 
     @Test
-    fun `수정주가 - 이벤트 이전 가격에 비율을 곱하고 거래량은 나눈다`() {
-        // 005930 2018-05-04 50:1 분할 모양. seed의 2026-12 일봉 2개는 이벤트 뒤라 그대로
+    fun `수정주가 - 수집기가 계산한 daily_price_adjusted를 읽고 총수익을 함께 준다`() {
+        // 005930 2018-05-04 50:1 분할 모양 (계산은 수집기 calc.price_adjusted, 여기서는 그 결과를 넣어 둔다)
         val id = jdbc.queryForObject("SELECT id FROM stock WHERE stock_code = '005930' AND delisted_date IS NULL", Int::class.java)!!
         jdbc.update(
             """INSERT INTO daily_price (stock_id, trade_date, open_price, high_price, low_price, close_price, volume, source)
@@ -261,25 +261,44 @@ class StockApiTests {
                VALUES (?, '2018-05-04', 0.02, 'BASE_PRICE', 'LS'), (?, '2026-12-22', 0.9103, 'BASE_PRICE', 'LS')""",
             id, id,
         )
+        jdbc.update(
+            """INSERT INTO daily_price_adjusted (stock_id, trade_date, adjust_factor, adj_open, adj_high, adj_low, adj_close,
+                                                adj_volume, daily_return, total_return_index)
+               VALUES (?, '2018-05-03', 0.018206, 48245.9000, 48427.9600, 47335.6000, 48245.9000, 54927, NULL, 1),
+                      (?, '2018-05-04', 0.9103, 48245.9000, 49065.1700, 47153.5400, 47244.5700, 43464123, -0.020754716981, 0.979245283019),
+                      (?, '2026-12-19', 0.9103, 162937.0000, 164675.2700, 160117.7700, 164582.2400, 20991107, 0.1, 1.077169811321),
+                      (?, '2026-12-22', 1, 180500.0000, 187200.0000, 177300.0000, 186200.0000, 19890148, 0.131360000000, 1.218667924528)""",
+            id, id, id, id,
+        )
         val result = mvc.get().uri("/api/stocks/005930/daily?from=2018-05-01&to=2026-12-31&adjusted=true").exchange()
         assertThat(result).hasStatusOk()
         val json = assertThat(result).bodyJson()
         json.extractingPath("$.adjusted").isEqualTo(true)
         json.extractingPath("$.bars[*].time").isEqualTo(listOf("2018-05-03", "2018-05-04", "2026-12-19", "2026-12-22"))
-        // 2018-05-03: 2,650,000 × 0.02 × 0.9103 = 48,245.9 / 거래량 1000 ÷ 0.018206 = 54,927
-        json.extractingPath("$.bars[0].close").isEqualTo(48245.90)
+        json.extractingPath("$.bars[0].close").isEqualTo(48245.90)               // 소수 둘째 자리
         json.extractingPath("$.bars[0].volume").isEqualTo(54927)
-        json.extractingPath("$.bars[1].close").isEqualTo(47244.57)    // 51,900 × 0.9103
-        json.extractingPath("$.bars[3].close").isEqualTo(186200.00)   // 마지막 이벤트 날 이후: 그대로
+        json.extractingPath("$.bars[0].dailyReturn").isNull()                    // 첫날
+        json.extractingPath("$.bars[0].totalReturnIndex").isEqualTo(1)
+        json.extractingPath("$.bars[1].close").isEqualTo(47244.57)
+        json.extractingPath("$.bars[1].dailyReturn").isEqualTo(-0.020754716981)
+        json.extractingPath("$.bars[3].totalReturnIndex").isEqualTo(1.218667924528)
         json.extractingPath("$.adjustments[*].ratio").isEqualTo(listOf(0.02, 0.9103))
 
-        // 원주가는 그대로, 기간 밖 이벤트는 adjustments에 안 나오지만 계수에는 들어간다
+        // 원주가에는 총수익 필드가 없다
         val raw = assertThat(mvc.get().uri("/api/stocks/005930/daily?from=2018-05-01&to=2018-05-31").exchange()).bodyJson()
         raw.extractingPath("$.bars[0].close").isEqualTo(2650000)
+        raw.extractingPath("$.bars[0].totalReturnIndex").isNull()
         raw.extractingPath("$.adjustments").isEqualTo(emptyList<Any>())
         val early = assertThat(mvc.get().uri("/api/stocks/005930/daily?from=2018-05-01&to=2018-05-31&adjusted=true").exchange()).bodyJson()
         early.extractingPath("$.bars[0].close").isEqualTo(48245.90)
         early.extractingPath("$.adjustments[*].date").isEqualTo(listOf("2018-05-04"))
+    }
+
+    @Test
+    fun `수정주가가 아직 계산되지 않은 종목은 원주가를 adjusted=false로`() {
+        val json = assertThat(mvc.get().uri("/api/stocks/005930/daily?from=2026-12-01&to=2026-12-31&adjusted=true").exchange()).bodyJson()
+        json.extractingPath("$.adjusted").isEqualTo(false)
+        json.extractingPath("$.bars[*].close").isEqualTo(listOf(180800, 186200))
     }
 
     @Test
