@@ -25,6 +25,7 @@ BACKFILL_TARGETS: dict[str, tuple[str, str]] = {
     "ls.daily_price": ("stock_codes", "1985-01-04"),     # t8410: 일봉 시작일 (실측). 이 날부터면 상장일도 채움
     "ls.price_adjustment": ("stock_codes", "1985-01-04"),  # t1305 기준가 → 수정 계수 (#20). 일봉 백필 뒤에
     "dart.disclosure": ("corp_codes", "2001-01-01"),     # DART 공시 목록 (#16). 회사마다 (종목이 아니라)
+    "dart.financial": ("corp_codes", "2015-01-01"),      # DART 재무제표 (#17). 2015 사업연도부터, 공시 목록(#16) 먼저
 }
 
 

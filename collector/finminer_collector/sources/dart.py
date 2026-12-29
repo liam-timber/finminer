@@ -111,7 +111,7 @@ class DartClient(SourceAdapter):
     SOURCE = "DART"
     BASE_URL = BASE_URL
     RATE_LIMIT = RateLimit(capacity=1, refill_per_sec=1)
-    ALLOWED_PATHS = frozenset({"/corpCode.xml", "/company.json", "/list.json"})
+    ALLOWED_PATHS = frozenset({"/corpCode.xml", "/company.json", "/list.json", "/fnlttSinglAcntAll.json"})
 
     def __init__(self, redis_client: redis.Redis, settings: Settings, http: httpx.Client | None = None,
                  sleep: Callable[[float], None] = time.sleep) -> None:
@@ -198,6 +198,22 @@ class DartClient(SourceAdapter):
             if page >= int(body.get("total_page") or 1):
                 return
             page += 1
+
+    def financial_statements(self, corp_code: str, bsns_year: int, reprt_code: str,
+                             fs_div: str) -> list[dict[str, Any]] | None:
+        """단일회사 전체 재무제표 (#17). 2015 사업연도부터, 정정공시는 최종본만 준다 (12/29 실호출 확인).
+        reprt_code: 11013 1분기, 11012 반기, 11014 3분기, 11011 사업보고서. fs_div: CFS 연결, OFS 별도.
+        데이터가 없으면 None (013: 그 연결 구분이 없거나 그 연도 자료 없음)."""
+        path = "/fnlttSinglAcntAll.json"
+        body = self._get(path, {"corp_code": corp_code, "bsns_year": bsns_year, "reprt_code": reprt_code,
+                                "fs_div": fs_div}).json()
+        status = body.get("status")
+        if status == NO_DATA:
+            return None
+        check_status(path, status, body.get("message"))
+        if status != OK:
+            raise DartApiError(path, status, body.get("message"))
+        return body.get("list") or []
 
     def company(self, corp_code: str) -> dict[str, Any] | None:
         """기업개황. 데이터가 없으면 None."""

@@ -178,5 +178,5 @@ def test_client_requires_key_and_blocks_other_paths(redis_client, settings):
     client = DartClient(redis_client, settings.model_copy(update={"dart_api_key": SecretStr("k")}),
                         http=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200))))
     with pytest.raises(ForbiddenEndpointError):
-        client.get("/fnlttSinglAcntAll.json")   # 아직 허용하지 않은 경로
+        client.get("/fnlttMultiAcnt.json")      # 허용하지 않은 경로
     client.close()
