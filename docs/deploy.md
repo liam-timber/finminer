@@ -91,7 +91,16 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    - 하루 한도 1만 건(API마다), 예산 9,000. 넘거나 `22`면 다음 날 06:10으로 미룬다. 이용 조건: 공공누리 제2유형(상업적 이용 금지)
    - 이후 평일 20:40 전체 다시 받기
 
-9. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
+9. **수정주가·총수익 지수 (#159)**: `daily_price_adjusted` 첫 계산 (전 종목, 백필). 일봉·수정 계수(#20)·배당(#18)이 있은 뒤
+   ```bash
+   scripts/enqueue.sh calc.price_adjusted --params '{"stock_codes": ["005930"]}'   # 시험
+   scripts/enqueue.sh calc.price_adjusted                                           # 전 종목 (첫 실행은 전부 전체 계산)
+   ```
+   - 이후 평일 20:40 배당 뒤 자동 (`then`). 입력 지문이 같은 종목은 최근 45일만, 바뀐 종목(새 분할·배당 등)은 전체
+   - 지문과 상관없이 다시: `--params '{"full": true}'`
+   - 현금배당은 배당락일에 반영, 주식배당은 수정 계수에 있어 제외. 2001년 이전은 금액 없는 배당이 빠져 지수가 낮다
+
+10. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
 ## 진행 확인
 
@@ -126,7 +135,7 @@ cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시
 | 평일 07:50 | `datagokr.holiday` → `calc.trading_calendar` | 공휴일 올해·내년 (호출 2번, #149), 이어서 달력 다시 계산 |
 | 평일 18:30 | `ls.daily_price`, `ls.investor_flow` **최근 14일** (`lookback_days`) | 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
 | 평일 20:30 | DB 백업 | `pg_dump` → GCS. 수집 뒤, 종료 전 |
-| 평일 20:40 | `datagokr.dividend` | 배당 전체 다시 받기 (호출 8번, 1~2분, #18) |
+| 평일 20:40 | `datagokr.dividend` → `calc.price_adjusted` | 배당 전체 다시 받기 (호출 8번, 1~2분, #18), 이어서 수정주가·총수익 지수 (#159) |
 | 평일 21:00 | `collector.retry_failures` | 미해결 실패 재수집 |
 | 매일 23:00 | VM 종료 (GCP) | 워커는 하던 작업까지 하고 멈춤. 남은 작업은 큐에 남아 다음 날 이어서 |
 | 매일 04:00 | 데이터 디스크 스냅샷 (GCP) | VM 밖에서 찍혀 꺼져 있어도 됨 |

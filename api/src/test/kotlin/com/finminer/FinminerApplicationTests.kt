@@ -36,8 +36,8 @@ class FinminerApplicationTests {
 			""".trimIndent(),
 			String::class.java,
 		)
-		// V1 15개 + V2 daily_investor_flow (V3·V5·V6은 컬럼 변경만) + V4 price_adjustment_event + V7 public_holiday
-		assertEquals(18, tables.size, "테이블 수: $tables")
+		// V1 15개 + V2 daily_investor_flow (V3·V5·V6은 컬럼 변경만) + V4 price_adjustment_event + V7 public_holiday + V8 daily_price_adjusted·price_adjusted_state
+		assertEquals(20, tables.size, "테이블 수: $tables")
 	}
 
 	@Test
