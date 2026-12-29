@@ -11,7 +11,8 @@
   rate는 소수 둘째 자리(%) 반올림이라 이벤트마다 약 0.005% 오차가 있다 (V4 시험: 000040).
 - LS 표시(jongchk·rate)와 맞춰 본다 (events_from): rate가 있는 날은 기준가 비율이 rate 반올림 범위 안일 때만 기준가,
   아니면 rate. 표시 없는 기준가 차이는 NXT 개장(2025-03-04) 전에만 이벤트 (t1305 최근 구간 전일대비가 KRX 기준이 아님).
-  표시 없는 차이가 2원 이하면 이벤트가 아니다 (#162: 저가 시기 1원 차이가 5~7% 이벤트로 매일 잡혔다. 014160 2002년 등 49종목)
+  기준가 차이가 2원 이하이고 수정구분 사유 비트(아래 4비트)가 없으면 LS 비율이 있어도 이벤트가 아니다 (#162, #164:
+  저가 시기 1원 차이가 5~7% 이벤트로 거의 매일 잡혔다. 014160 2002년 등 약 50종목, 수정구분 0x40000000만 있음)
 - 검증: 기준가와 rate가 맞지 않은 날 adjust_rate_mismatch, 무시한 날 base_unflagged_ignored.
 - 저장: 받은 구간 [from, to] 안의 그 종목 이벤트를 지우고 다시 만든다 (멱등, 사라진 이벤트도 정리).
 
@@ -54,7 +55,10 @@ PREV_LOOKBACK = timedelta(days=40)  # 구간 첫날의 전일 종가를 찾으�
 RATE_ROUNDING = Decimal("0.00005")  # rate 소수 둘째 자리(%) → 비율 ±0.00005
 RATIO_PLACES = Decimal("1e-10")     # NUMERIC(20,10)
 NXT_START = date(2025, 3, 4)        # 넥스트레이드 개장. 이후 LS 표시 없는 기준가 차이는 이벤트로 쓰지 않는다
-SMALL_DIFF_WON = 2                  # LS 표시 없이 기준가가 전일 종가와 이만큼(원) 이하로만 다르면 이벤트 아님 (#162)
+SMALL_DIFF_WON = 2                  # 기준가가 전일 종가와 이만큼(원) 이하로만 다르고 사유 비트가 없으면 이벤트 아님 (#162, #164)
+# LS 수정구분(jongchk) 아래 4비트 = 사유로 보인다 (명세에 정의 없음, 실제 이벤트로 추정 #164):
+# 1 권리락, 2 배당락, 4 액면분할 (삼성전자 2018-05-04 = 0x40001004), 8 액면병합·감자
+REASON_BITS = 0xF
 EXAMPLES = 3
 
 
@@ -135,7 +139,7 @@ class PriceRow:
 class Decision:
     events: list[Event]
     disagreements: list[tuple[date, str]]   # 기준가와 LS rate가 맞지 않은 날 (rate를 씀)
-    ignored: list[date]                     # LS 표시 없이 기준가만 다른 날 중 쓰지 않은 날 (NXT 개장 뒤, 거래량 0, 2원 이하)
+    ignored: list[date]                     # 기준가만 다른 날 중 쓰지 않은 날 (표시 없는 NXT 개장 뒤·거래량 0, 사유 없는 2원 이하)
 
 
 def _rate_event(cur: PriceRow) -> Event:
@@ -153,8 +157,11 @@ def events_from(rows: Sequence[PriceRow], start: date) -> Decision:
       (통합 시세 기준으로 보임, 확인 필요) 거의 매일 기준가가 전일 종가와 다르다. 5종목 모두 같은 날부터.
     - 거래량 0인 날(표시 없음)도 무시: 종가가 체결가가 아니라 기세인데 t1305 전일대비가 0이라
       기준가 = 그날 종가 ≠ 전일 종가가 된다 (실측 000050 2003-01-06, 2003-02-24).
-    - 표시 없는 기준가 차이가 SMALL_DIFF_WON(2원) 이하면 무시 (#162). 저가 시기(예: 014160 2002년 16~21원)에는
-      1원 차이가 5~7% 비율이 되어 거의 매일 가짜 이벤트가 됐다 (49종목 6,159개, 종목당 평균 126개). LS가 표시한 날은 그대로.
+    - 기준가 차이가 SMALL_DIFF_WON(2원) 이하이고 수정구분 사유 비트(REASON_BITS)가 없으면 무시 (#162, #164).
+      저가 시기(예: 014160 2002년 16~21원)에는 1원 차이가 5~7% 비율이 되어 거의 매일 가짜 이벤트가 됐고,
+      LS도 그날 rate(6.67% 등)와 수정구분 0x40000000(사유 비트 없음)을 붙였다 (약 50종목 6,100개).
+      2원 이하 차이로는 실제 분할·감자가 생길 수 없다. 사유 비트가 있으면(저가주 권리락 등) 그대로 이벤트.
+      LS rate와 기준가가 맞지 않는 날은 이 규칙과 상관없이 rate를 쓴다.
     - LS jongchk만 있고 rate가 없는 날은 기준가 비율.
     - 기준가가 없는 날: rate가 있으면 rate.
     """
@@ -178,14 +185,17 @@ def events_from(rows: Sequence[PriceRow], start: date) -> Decision:
             continue
         ratio = (Decimal(cur.base_price) / Decimal(prev.close_price)).quantize(RATIO_PLACES)
         base_event = Event(cur.trade_date, ratio, Decimal(0), METHOD_BASE, cur.ls_jongchk or None, cur.ls_rate or None)
+        tick_noise = (abs(cur.base_price - prev.close_price) <= SMALL_DIFF_WON
+                      and ((cur.ls_jongchk or 0) & REASON_BITS) == 0)
         if has_rate:
-            if abs(ratio - (1 + cur.ls_rate / 100)) <= RATE_ROUNDING + Decimal("1e-9"):
-                events.append(base_event)
-            else:
+            if abs(ratio - (1 + cur.ls_rate / 100)) > RATE_ROUNDING + Decimal("1e-9"):
                 events.append(_rate_event(cur))
                 disagreements.append((cur.trade_date, f"기준가 비율 {ratio} vs rate {cur.ls_rate}%"))
-        elif flagged or (cur.trade_date < NXT_START and cur.volume != 0
-                         and abs(cur.base_price - prev.close_price) > SMALL_DIFF_WON):
+            elif tick_noise:
+                ignored.append(cur.trade_date)
+            else:
+                events.append(base_event)
+        elif (flagged or (cur.trade_date < NXT_START and cur.volume != 0)) and not tick_noise:
             events.append(base_event)
         else:
             ignored.append(cur.trade_date)
@@ -270,7 +280,7 @@ def process(conn: psycopg.Connection, client: LsClient, stock_code: str, start: 
         save_events(conn, stock_id, start, end, events)
         ignored_total += len(decision.ignored)
         if decision.ignored:
-            log.info("t1305 %s: LS 표시 없이 기준가만 다른 날 %d일은 이벤트로 쓰지 않음 (NXT 개장 뒤·거래량 0·2원 이하, %s~%s)", stock_code,
+            log.info("t1305 %s: 기준가만 다른 날 %d일은 이벤트로 쓰지 않음 (표시 없는 NXT 개장 뒤·거래량 0, 사유 없는 2원 이하, %s~%s)", stock_code,
                      len(decision.ignored), decision.ignored[0], decision.ignored[-1],
                      extra={"event": "base_unflagged_ignored", "tr_cd": TR_CD, "stock_code": stock_code,
                             "count": len(decision.ignored), "first_date": decision.ignored[0].isoformat(),
