@@ -634,8 +634,10 @@ Table financial_report {
   period_end      date        [not null, note: '보고 기간 종료일']
   disclosure_id   bigint      [not null, ref: > disclosure.id, note: '이 버전의 공시 (원본 또는 정정본)']
   available_date  date        [not null, note: '= disclosure.available_date. 이 날부터 시장이 알 수 있음']
+  first_available_date date   [not null, note: '그 보고서 원본의 available_date (V9, #17). 백필은 정정본만 받을 수 있어 available_date는 정정본 날짜(보수적)']
   is_latest       boolean     [not null, note: '같은 보고서 중 최신 정정본 여부']
   currency        varchar(3)     [not null, default: 'KRW']
+  source          data_source [not null, default: 'DART', note: 'V9']
   collected_at    timestamptz    [not null]
 
   indexes {
@@ -647,6 +649,9 @@ Table financial_report {
   Note: '''
   보고서 버전 단위. 정정공시가 나오면 덮어쓰지 않고 새 행을 추가하고, 이전 버전의 is_latest를 false로 바꾼다.
   서비스는 is_latest = true, 백테스트는 available_date <= 기준일 중 최신 버전을 쓴다.
+  #17: DART 재무 API는 2015 사업연도부터, 정정공시는 최종본만 준다. 그래서 백필은 보고서마다 최신 버전 하나이고
+  available_date는 그 버전(정정본이면 정정일) 기준이다 (미래참조 방지). 매일 수집부터는 원본·정정본이 버전으로 쌓인다.
+  연결(CFS) 먼저, 연결이 없을 때만 별도(OFS). 자본변동표(SCE)는 받지 않는다.
   '''
 }
 

@@ -100,7 +100,17 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    - 지문과 상관없이 다시: `--params '{"full": true}'`
    - 현금배당은 배당락일에 반영, 주식배당은 수정 계수에 있어 제외. 2001년 이전은 금액 없는 배당이 빠져 지수가 낮다
 
-10. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
+10. **DART 재무제표 (#17)**: 회사마다 2015 사업연도부터 (백필 큐, 회사 약 2,700개). 공시 목록(#16)이 먼저 있어야 한다
+   ```bash
+   scripts/enqueue.sh backfill dart.financial --to today --limit 3   # 시험
+   scripts/enqueue.sh backfill dart.financial --to today
+   ```
+   - 공시 목록에 있는 정기보고서(사업·반기·분기)만 부른다. 연결 먼저, 없으면 별도. 자본변동표 제외
+   - 정정공시는 API가 최종본만 줘서, 백필 정정본은 **정정일**을 `available_date`로(보수적), 원본 공시일은 `first_available_date`
+   - 이미 받은 최신 버전은 다시 부르지 않아 백필을 다시 넣어도 된다. 예상 호출 약 13만~16만 (DART 예산 하루 19,000 → 약 7~9일, 예산을 넘으면 다음 날 06:10으로 미룸)
+   - 이후 평일 20:00 공시 목록 뒤 자동 (`then`): 그 기간에 올라온 정기보고서의 새 버전만
+
+11. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
 ## 진행 확인
 
@@ -134,6 +144,7 @@ cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시
 | 평일 07:30 | `ls.stock_master` | 장 전. 신규 상장·종목명·시장 변경, 폐지(추정) |
 | 평일 07:50 | `datagokr.holiday` → `calc.trading_calendar` | 공휴일 올해·내년 (호출 2번, #149), 이어서 달력 다시 계산 |
 | 평일 18:30 | `ls.daily_price`, `ls.investor_flow` **최근 14일** (`lookback_days`) | 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
+| 평일 20:00 이어서 | `dart.financial` | 새로 올라온 정기보고서(원본·정정본)의 재무제표 (#17) |
 | 평일 20:30 | DB 백업 | `pg_dump` → GCS. 수집 뒤, 종료 전 |
 | 평일 20:40 | `datagokr.dividend` → `calc.price_adjusted` | 배당 전체 다시 받기 (호출 8번, 1~2분, #18), 이어서 수정주가·총수익 지수 (#159) |
 | 평일 21:00 | `collector.retry_failures` | 미해결 실패 재수집 |
