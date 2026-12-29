@@ -122,6 +122,18 @@ def test_no_trade_day_base_difference_is_ignored():
     assert [e.method for e in pa.events_from(flagged, d[1]).events] == ["BASE_PRICE"]
 
 
+def test_unflagged_small_base_difference_is_not_an_event():
+    """#162 실측 014160 2002-10: 주가 16~21원, 기준가가 전일 종가와 1원 달라 1.0667 같은 가짜 이벤트가 거의 매일."""
+    d = weekdays(date(2002, 10, 7), 5)
+    rows = [price(d[0], 15, 15), price(d[1], 16, 16),     # 기준가 16 = 전일 15 + 1원 → 무시
+            price(d[2], 18, 18),                          # + 2원 → 무시
+            price(d[3], 21, 21),                          # + 3원 → 이벤트 (2원 초과)
+            price(d[4], 20, 22, "4.76")]                  # LS 표시가 있으면 1원이어도 rate와 맞춰 봄
+    decision = pa.events_from(rows, d[1])
+    assert [(e.event_date, e.method) for e in decision.events] == [(d[3], "BASE_PRICE"), (d[4], "BASE_PRICE")]
+    assert decision.ignored == [d[1], d[2]]
+
+
 # ── 가짜 LS 서버 ────────────────────────────────────────
 
 class FakeT1305:
