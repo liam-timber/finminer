@@ -748,24 +748,39 @@ Table financial_metric {
 Table daily_price_adjusted {
   stock_id            int            [not null, ref: > stock.id]
   trade_date          date           [not null]
-  adjust_factor       numeric(20,10) [not null, note: '누적 수정 계수 (최신일 = 1)']
+  adjust_factor       numeric(20,10) [not null, note: '누적 수정 계수 = 이 날보다 뒤 이벤트 ratio의 곱 (최신일 = 1)']
   adj_open            numeric(18,4)
   adj_high            numeric(18,4)
   adj_low             numeric(18,4)
   adj_close           numeric(18,4)  [not null]
-  adj_volume          bigint
-  total_return_index  numeric(24,10) [not null, note: '현금배당 재투자 가정 누적 수익 지수 (상장일 = 1)']
+  adj_volume          bigint         [note: '원 거래량 ÷ adjust_factor']
+  cash_dividend       numeric(18,6)  [note: '이 날 배당락된 현금배당 (원/주, 그날 주식 기준). 없으면 null']
+  daily_return        numeric(20,12) [note: '하루 총수익률 = (종가 + 현금배당) ÷ (전일 종가 × 그날 수정 비율) − 1. 첫날 null']
+  total_return_index  numeric(30,12) [not null, note: '현금배당 재투자 가정 누적 수익 지수 (첫 거래일 = 1)']
   calculated_at       timestamptz       [not null]
 
   indexes {
     (stock_id, trade_date) [pk]
+    (trade_date) [note: '전 종목 단면 조회 (백테스트)']
   }
 
   Note: '''
-  daily_price + price_adjustment_event + dividend로 계산한 파생 테이블. 언제든 종목 단위로 다시 만들 수 있다.
-  (아직 만들지 않음: 수정주가는 #20에서 API가 읽을 때 price_adjustment_event로 계산. 총수익 지수가 필요해지는 배당 #18 때 만든다)
-  서비스: 수정주가 차트 / 퀀트: 수익률·변동성·모멘텀 계산.
-  새 기업 이벤트가 생기면 그 종목의 과거 전체를 다시 계산.
+  daily_price + price_adjustment_event + dividend로 계산한 파생 테이블 (#159). 언제든 종목 단위로 다시 만들 수 있다.
+  계산은 수집기 calc.price_adjusted 한 곳. 주식배당은 수정 계수(기준가)에 이미 있어 cash_dividend에 넣지 않는다 (이중 계산 방지).
+  2001년 이전은 금액 없는 현금배당이 빠져 지수가 실제보다 낮다. 수정주가는 오늘 기준 (과거 시점에 몰랐던 이벤트 포함).
+  대용량 시계열이라 물리 FK 없이 인덱스만.
+  '''
+}
+
+Table price_adjusted_state {
+  stock_id        int          [pk, ref: > stock.id]
+  input_hash      varchar(64)  [not null, note: '입력 지문: 수정 이벤트·현금배당·일봉 행 수·첫날']
+  last_trade_date date         [not null, note: '계산한 마지막 거래일']
+  calculated_at   timestamptz     [not null]
+
+  Note: '''
+  calc.price_adjusted의 증분 판단 (#159). 지문이 같으면 최근 구간만, 다르면 그 종목 전체를 다시 계산한다.
+  (수정 이벤트는 매일 최근 구간을 지우고 다시 넣어 시각으로는 변경을 알 수 없다)
   '''
 }
 
