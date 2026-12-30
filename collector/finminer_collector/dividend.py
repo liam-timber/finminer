@@ -25,6 +25,8 @@
 - dividend_kind·fiscal_year는 출처에 없어 결산월(stckStacMd)과 기준일로 추정한다 (classify).
   배당 절차 개선(2023~) 뒤에는 결산배당 기준일이 이듬해 2~3월일 수 있다: 같은 종목의 다른 기준일을 보고 판단한다
   (late_annual_dates, #155). 여전히 추정이라 공시와 연결하면 바로잡는다.
+  2023년 이후는 기준일을 자유롭게 정해(7~9월 중순 등) 월만으로는 중간·분기를 가를 수 없다: 한 사업연도에 결산을
+  뺀 배당이 1번뿐이면 중간배당으로 본다 (single_interims, #192)
 
 멱등: 매번 전체를 받아 uk_dividend로 upsert. 추정 규칙이 바뀌어 종류가 달라진 행은 같은 (종목, 기준일, 유형)의
 이 출처 행을 먼저 지운다. 출처가 다른 행(source ≠ DATA_GO_KR)은 건드리지 않는다.
@@ -110,8 +112,9 @@ def late_annual_dates(dates_by_stock: dict[str, dict[date, int]]) -> set[tuple[s
     2023년 이후 기준일 R에 대해, 직전 결산일 E 다음 1~4개월 안이고, E 당일 기준 배당이 없으며(결산일에 배당하지 않음),
     그 기간 안에서 가장 이른 기준일이면 E 사업연도의 결산배당으로 본다. 월말이어도 (예: 포스코홀딩스 2/28).
     같은 기간의 그 다음 기준일(예: 3/31 1분기)은 그대로 분기배당.
-    단, 결산 3개월 뒤 분기말(12월 결산의 3/31)은 1분기 배당일 수 있어, 같은 사업연도에 뒤이은 배당이 있으면
-    (분기배당 회사) 결산배당으로 보지 않는다.
+    단, 결산 3개월 뒤 분기말(12월 결산의 3/31)은 1분기 배당일 수 있어, 같은 사업연도에 뒤이은 배당이 2번 이상이면
+    (2·3분기가 있는 분기배당 회사) 결산배당으로 보지 않는다. 뒤이은 배당이 1번이면(3/31 + 중간 1번, 예: 포스코인터내셔널
+    3/31·8/18, 롯데쇼핑 3/31·6/30) 3/31은 전년도 결산배당이다 (#192).
     """
     out: set[tuple[str, date]] = set()
     for key, dates in dates_by_stock.items():
@@ -126,9 +129,32 @@ def late_annual_dates(dates_by_stock: dict[str, dict[date, int]]) -> set[tuple[s
             if record != min(d for d in ordered if end < d <= limit):
                 continue
             quarter_end = _months_after(end, 3)
-            if record == quarter_end and any(record < d <= _months_after(end, 12) for d in ordered):
+            if record == quarter_end and sum(record < d <= _months_after(end, 12) for d in ordered) >= 2:
                 continue
             out.add((key, record))
+    return out
+
+
+def single_interims(kinds: dict[str, dict[date, tuple[str, int]]]) -> set[tuple[str, date]]:
+    """2023년 이후 기준일 중 중간배당으로 볼 것 (#192). 종목 키 → {기준일: (종류, 사업연도)} (classify 결과).
+
+    한 사업연도에 결산을 뺀 배당이 1번뿐이면 중간배당 (기준일이 6월이 아니어도, 예: SK 8월, 포스코인터내셔널 8/18).
+    그 종목의 가장 최근 사업연도는 아직 다 나오지 않았을 수 있어 전년도 횟수도 본다 (분기배당 회사의 올해 1분기만
+    있는 때를 중간으로 잘못 보지 않게).
+    """
+    out: set[tuple[str, date]] = set()
+    for key, by_date in kinds.items():
+        per_year: dict[int, list[date]] = {}
+        for d, (kind, fy) in by_date.items():
+            if kind != "ANNUAL":
+                per_year.setdefault(fy, []).append(d)
+        latest = max((fy for _, fy in by_date.values()), default=None)
+        for fy, ds in per_year.items():
+            count = len(ds)
+            if fy == latest:
+                count = max(count, len(per_year.get(fy - 1, [])))
+            if count == 1 and ds[0].year >= REFORM_YEAR and by_date[ds[0]][0] != "INTERIM":
+                out.add((key, ds[0]))
     return out
 
 
@@ -189,6 +215,9 @@ def to_dividends(items: Iterable[dict[str, Any]], stocks: dict[str, int],
         if record and str(item.get("stckDvdnRcd") or "").strip() in (STOCK_DIVIDEND, CASH_DIVIDEND, BOTH):
             paid.setdefault(str(item.get("isinCd") or "").strip(), {})[record] = _fiscal_month(item.get("stckStacMd"))
     late = late_annual_dates(paid)
+    kinds = {isin: {d: classify(d, fm, late_annual=(isin, d) in late) for d, fm in dates.items()}
+             for isin, dates in paid.items()}
+    interims = single_interims(kinds)
 
     out: dict[tuple, Dividend] = {}
     skipped = Skipped()
@@ -209,6 +238,8 @@ def to_dividends(items: Iterable[dict[str, Any]], stocks: dict[str, int],
             unmatched.add(isin)
             continue
         kind, fiscal_year = classify(record, _fiscal_month(item.get("stckStacMd")), late_annual=(isin, record) in late)
+        if (isin, record) in interims:
+            kind = "INTERIM"
         ex_date = days.ex_dividend_date(record)
 
         parts = []
