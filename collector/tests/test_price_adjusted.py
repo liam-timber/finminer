@@ -162,3 +162,34 @@ def test_only_changes_before_recent_window_trigger_full(pool, clean_tables, redi
                         VALUES (%s, %s, 2, 0, 'BASE_PRICE', 'LS')""", (sid, last))   # 최근 새 이벤트도 과거 전체를 바꿈
         conn.commit()
         assert pa.process(conn, sid)[0] == "full"
+
+
+# ── 한 번에 하나만 (#183) ──────────────────────────────
+
+def test_second_run_defers_while_first_is_running(pool, clean_tables, redis_client, settings):
+    from finminer_collector.jobqueue import DeferJob
+    from finminer_collector.retry_failures import TARGET_PARAMS
+    assert TARGET_PARAMS["calc.price_adjusted"] == "stock_codes"     # 재수집은 실패 종목만
+    assert TARGET_PARAMS["dart.financial"] == "corp_codes"
+    with pool.connection() as holder, pool.connection() as conn:
+        seed(conn)
+        holder.execute("SELECT pg_advisory_lock(%s)", (pa.LOCK_KEY,))   # 다른 계산이 실행 중
+        with pytest.raises(DeferJob, match="실행 중"):
+            run(conn, redis_client, settings)
+        holder.execute("SELECT pg_advisory_unlock(%s)", (pa.LOCK_KEY,))
+        conn.rollback()
+        result = run(conn, redis_client, settings)                      # 끝나면 정상으로 돈다
+        assert result.success_count == 1
+        assert not holder.execute("SELECT pg_try_advisory_lock(%s)", (pa.LOCK_KEY,)).fetchone()[0] is False  # 잠금이 풀려 있음
+        holder.execute("SELECT pg_advisory_unlock(%s)", (pa.LOCK_KEY,))
+
+
+def test_failure_is_recorded_per_stock_with_tr_id(pool, clean_tables, redis_client, settings, monkeypatch):
+    with pool.connection() as conn:
+        seed(conn)
+        monkeypatch.setattr(pa, "process", lambda *a, **k: (_ for _ in ()).throw(ValueError("boom")))
+        run(conn, redis_client, settings)
+        rows = conn.execute("SELECT target_key, tr_id FROM collection_failure").fetchall()
+        conn.execute("TRUNCATE collection_failure, collection_run RESTART IDENTITY CASCADE")
+        conn.commit()
+    assert rows == [("005930", "calc.price_adjusted")]                 # tr_id가 있어야 재수집이 종목만 다시 넣는다
