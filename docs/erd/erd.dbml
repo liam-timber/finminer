@@ -211,6 +211,39 @@ Table trading_calendar {
   '''
 }
 
+Table daily_price_fsc {
+  isin           varchar(12)  [not null, note: '표준코드 (isinCd). stock.isin과 연결 (물리 FK 없음: 코넥스 전용 종목도 받은 그대로 저장)']
+  trade_date     date         [not null, note: 'basDt']
+  stock_code     varchar(12)  [not null, note: 'srtnCd 원본']
+  name           varchar(200) [not null, note: 'itmsNm 원본 (그날 종목명)']
+  market         varchar(10)  [not null, note: 'mrktCtg 원본: KOSPI, KOSDAQ, KONEX (CHECK)']
+  open_price     int          [note: 'mkp']
+  high_price     int          [note: 'hipr']
+  low_price      int          [note: 'lopr']
+  close_price    int          [not null, note: 'clpr']
+  change         int          [note: 'vs (전일 대비)']
+  change_rate    numeric(10,2) [note: 'fltRt (등락률 %)']
+  volume         bigint       [note: 'trqu (거래량)']
+  trading_value  bigint       [note: 'trPrc (거래대금, 원)']
+  listed_shares  bigint       [note: 'lstgStCnt (상장주식수)']
+  market_cap     bigint       [note: 'mrktTotAmt (시가총액, 원)']
+  source         data_source  [not null]
+  collected_at   timestamptz  [not null]
+
+  indexes {
+    (isin, trade_date) [pk]
+    trade_date
+  }
+
+  Note: '''
+  공공데이터포털 금융위원회_주식시세정보 V3 (getStockPriceInfo_V3) 원천, 받은 그대로 (#185). 2020-01-02부터 제공.
+  하루 전 종목(코스피·코스닥·코넥스 약 2,500~2,900행)을 호출 1번으로 받는다. 공공누리 제1유형 (출처 표시).
+  쓰임: ① 날짜별 시장 구분 (시점 유니버스, 코넥스 기간 제외) ② 이전상장일 판단 (#185: 코넥스·장외 → 코스피·코스닥 첫날은
+  기준가가 공모가라 수정 이벤트가 아님) ③ LS 일봉(daily_price) 대조 검증. 시세의 정답은 여전히 daily_price.
+  대용량 시계열이라 물리 FK 없이 인덱스만.
+  '''
+}
+
 Table public_holiday {
   holiday_date  date         [not null]
   name          varchar(50)  [not null, note: '출처 이름 그대로 (예: 설날, 대체공휴일(설날))']
@@ -553,7 +586,10 @@ Table price_adjustment_event {
   - LS 비율(LS_RATE) 검증 (#170): gap = 이벤트일 종가 ÷ (전일 종가 × ratio). 맞으면 gap은 그날 등락 (감자 재상장 첫날 포함 0.45~2.5).
     벗어나면 실제 주가 변화(종가 ÷ 전일 종가)를 본다. 0.85~1.15면 가짜 이벤트라 저장하지 않고, 그 밖이면 SERIES_BREAK
     (014160 2001-05-28: ratio 202, 실제 ×9.3). 기준가 비율이 맞으면 기준가를 쓴다. 거래량 0인 날(종가가 기세)은 검증하지 않는다.
-    기준가(BASE_PRICE) 이벤트는 검증하지 않는다 (코넥스 이전상장일 등은 #185).
+    기준가(BASE_PRICE) 이벤트는 검증하지 않는다.
+  - 이전상장일 (#185): daily_price_fsc에서 그 종목이 처음 코스피·코스닥인 날이고, 전 거래일 자료가 있는데(2020-01-02 이후)
+    그날 코스피·코스닥이 아니었으면(코넥스·장외) 이벤트를 만들지 않는다. 기준가가 공모가라 기업 행위가 아니다.
+    2019년 이전 이전상장은 출처가 없어 판단하지 못한다.
   '''
 }
 

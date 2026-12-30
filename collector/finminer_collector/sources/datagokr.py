@@ -1,4 +1,4 @@
-"""공공데이터포털(data.go.kr) 클라이언트 (#18 배당, #149 공휴일). 조회 전용 경로만 허용한다.
+"""공공데이터포털(data.go.kr) 클라이언트 (#18 배당, #149 공휴일, #185 주식시세). 조회 전용 경로만 허용한다.
 
 - 인증: 쿼리 serviceKey (일반 인증키 Decoding 값, httpx가 인코딩). 로그에서는 마스킹 (log.py).
   옛 서비스(한국천문연구원 특일 정보)는 이름이 ServiceKey, JSON 요청이 _type=json (12/28 실호출로 확인)
@@ -7,7 +7,8 @@
 - 하루 한도: 개발계정은 API(상세기능)마다 하루 1만 건 (포털 활용신청 화면 기준). 배당정보는 전체가 약 7만 건이고
   한 페이지에 1만 건씩 받아 하루 8번이면 끝나지만, 실수로 반복 호출해도 한도를 넘지 않게 Redis로 센다
 - 일시 오류(연결 오류·5xx)는 같은 출처로 최대 6번 재시도 (2·4·8·16·32초)
-- 이용 조건: 공공누리 제2유형 (출처 표시, 상업적 이용 금지). 개인 연구용으로만 쓴다
+- 이용 조건: 배당정보는 공공누리 제2유형 (출처 표시, 상업적 이용 금지), 주식시세정보는 제1유형 (출처 표시)
+- 주식시세정보는 V3 경로만 된다 (12/30 실호출: V1·V2 경로는 "서비스 없음"·"등록되지 않은 서비스키")
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://apis.data.go.kr"
 DIVIDEND_PATH = "/1160100/GetStocDiviInfoService_V2/getDiviInfo_V2"   # 금융위원회_주식배당정보 > 배당정보조회
 HOLIDAY_PATH = "/B090041/openapi/service/SpcdeInfoService/getRestDeInfo"  # 한국천문연구원_특일 정보 > 공휴일
+STOCK_PRICE_PATH = "/1160100/GetStockSecuritiesInfoService_V3/getStockPriceInfo_V3"  # 금융위원회_주식시세정보 > 주식시세
 OK = "00"
 OVER_LIMIT = "22"            # LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR
 PAGE_ROWS = 10_000           # 한 페이지 최대 건수 (12/27 실호출로 1만 건 확인)
@@ -87,7 +89,7 @@ class DataGoKrClient(SourceAdapter):
     SOURCE = "DATA_GO_KR"
     BASE_URL = BASE_URL
     RATE_LIMIT = RateLimit(capacity=1, refill_per_sec=1)
-    ALLOWED_PATHS = frozenset({DIVIDEND_PATH, HOLIDAY_PATH})
+    ALLOWED_PATHS = frozenset({DIVIDEND_PATH, HOLIDAY_PATH, STOCK_PRICE_PATH})
 
     def __init__(self, redis_client: redis.Redis, settings: Settings, http: httpx.Client | None = None,
                  sleep: Callable[[float], None] = time.sleep) -> None:
@@ -152,3 +154,20 @@ class DataGoKrClient(SourceAdapter):
         if len(items) != total:
             raise DataGoKrApiError(HOLIDAY_PATH, "COUNT", f"{year}년 받은 {len(items)}건 ≠ 전체 {total}건")
         return items
+
+    def stock_prices(self, day: str) -> list[dict[str, Any]]:
+        """그날(YYYYMMDD) 전 종목 시세 (코스피·코스닥·코넥스, 약 2,500~2,900건 → 보통 호출 1번).
+        거래일이 아니거나 아직 올라오지 않은 날은 빈 목록. 받은 건수가 전체 건수와 다르면 오류 (일부만 저장하지 않게)."""
+        rows: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            body = self._get(STOCK_PRICE_PATH, {"basDt": day, "pageNo": page, "numOfRows": PAGE_ROWS})
+            items = items_of(body)
+            rows += items
+            total = int(body.get("totalCount") or 0)
+            if not items or len(rows) >= total:
+                break
+            page += 1
+        if len(rows) != total:
+            raise DataGoKrApiError(STOCK_PRICE_PATH, "COUNT", f"{day} 받은 {len(rows)}건 ≠ 전체 {total}건")
+        return rows
