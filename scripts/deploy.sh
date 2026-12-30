@@ -3,12 +3,14 @@
 #
 #   scripts/deploy.sh            # 전부 (수집기 + API·웹)
 #   scripts/deploy.sh app        # API·웹·gateway만. 수집기는 건드리지 않는다 (긴 백필 중에도 안전, #120)
+#   scripts/deploy.sh api        # API·gateway만 (#188)
+#   scripts/deploy.sh web        # 웹·gateway만. Flyway도 건너뛴다 (웹은 DB를 쓰지 않음, #188)
 #   scripts/deploy.sh collector  # 수집기만
 #
 # 1) main 최신으로 (작업 트리가 깨끗할 때만). pull로 이 스크립트가 바뀌었으면 새 버전으로 다시 실행 (#95)
 # 2) postgres·redis 기동, 정상(healthy)까지 대기
-# 3) Flyway로 스키마 적용 (공통: 수집기·API 모두 이 스키마를 쓴다)
-# 4) 대상에 따라 수집기 이미지 빌드·워커 재시작 / API·웹 빌드·재시작·gateway
+# 3) Flyway로 스키마 적용 (수집기·API가 이 스키마를 쓴다. web 대상은 건너뜀)
+# 4) 대상에 따라 수집기 이미지 빌드·워커 재시작 / API·웹 중 대상만 빌드·재시작 → gateway
 # 5) 빌드가 남긴 것 정리 (#156): 이름표 없는 옛 이미지, 빌드 캐시는 최근 2GB만 (다음 빌드가 느려지지 않게).
 #    배포마다 루트 디스크(/var/lib/containerd)에 쌓였다 (12/28 빌드 캐시 6.3GB)
 #
@@ -20,12 +22,19 @@ set -euo pipefail
 main() {
   target="${1:-all}"
   case "$target" in
-    all|app|collector) ;;
+    all|app|api|web|collector) ;;
     *)
-      echo "사용: scripts/deploy.sh [all|app|collector]  (기본 all)" >&2
-      echo "  app: API·웹·gateway만 (수집기 그대로) / collector: 수집기만" >&2
+      echo "사용: scripts/deploy.sh [all|app|api|web|collector]  (기본 all)" >&2
+      echo "  app: API·웹·gateway (수집기 그대로) / api: API·gateway / web: 웹·gateway (Flyway 없음) / collector: 수집기만" >&2
       exit 2
       ;;
+  esac
+  # API·웹 중 이번에 빌드·재시작할 서비스
+  case "$target" in
+    all|app) app_services="api web" ;;
+    api) app_services="api" ;;
+    web) app_services="web" ;;
+    *) app_services="" ;;
   esac
   root="$(git rev-parse --show-toplevel)"
   cd "$root"
@@ -75,11 +84,15 @@ main() {
   step "postgres·redis"
   docker compose up -d --wait postgres redis
 
-  step "스키마 적용 (Flyway)"
-  docker compose --profile migrate run --rm flyway
+  if [ "$target" = "web" ]; then
+    step "스키마 적용: 건너뜀 (배포 대상 web)"
+  else
+    step "스키마 적용 (Flyway)"
+    docker compose --profile migrate run --rm flyway
+  fi
 
-  if [ "$target" = "app" ]; then
-    step "수집기: 건너뜀 (배포 대상 app)"
+  if [ "$target" != "all" ] && [ "$target" != "collector" ]; then
+    step "수집기: 건너뜀 (배포 대상 $target)"
   else
     step "수집기 빌드·재시작"
     docker compose --profile collector build collector
@@ -87,17 +100,22 @@ main() {
   fi
 
   web_dir="${WEB_SRC_DIR:-$root/../finminer-web}"
-  if [ "$target" = "collector" ]; then
-    step "웹·API: 건너뜀 (배포 대상 collector)"
+  if [ -z "$app_services" ]; then
+    step "웹·API: 건너뜀 (배포 대상 $target)"
   elif [ -d "$web_dir/.git" ] && [ -f "$web_dir/Dockerfile" ]; then
-    step "웹·API (#109)"
-    git -C "$web_dir" pull --ff-only
-    git -C "$web_dir" log --oneline -1
-    export WEB_SRC_DIR="$web_dir"
-    docker compose --profile app build api web
-    docker compose --profile app up -d --wait api web
-    # Caddyfile은 파일 마운트라 바뀌어도 Caddy가 다시 읽지 않는다. 매번 새로 띄운다 (몇 초)
-    docker compose --profile app up -d --wait --force-recreate gateway
+    step "웹·API: $app_services (#109, #188)"
+    if [ "$target" != "api" ]; then
+      git -C "$web_dir" pull --ff-only
+      git -C "$web_dir" log --oneline -1
+    fi
+    export WEB_SRC_DIR="$web_dir"   # compose가 web 빌드 경로를 읽는다 (api만 빌드해도 compose 파일 해석에 필요)
+    # shellcheck disable=SC2086  # 서비스 이름 여러 개를 나눠 넘긴다
+    docker compose --profile app build $app_services
+    # shellcheck disable=SC2086
+    docker compose --profile app up -d --wait $app_services
+    # Caddyfile은 파일 마운트라 바뀌어도 Caddy가 다시 읽지 않는다. 매번 새로 띄운다 (몇 초).
+    # --no-deps: gateway의 depends_on(api·web)까지 다시 만들지 않게 (#188). 처음 배포라 없으면 위에서 이미 띄움
+    docker compose --profile app up -d --wait --no-deps --force-recreate gateway
     echo "gateway 확인: $(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${GATEWAY_PORT:-8088}/healthz")"
   else
     step "웹·API (#109)"
@@ -112,7 +130,7 @@ main() {
 
   step "상태"
   docker compose --profile collector --profile app ps
-  if [ "$target" != "app" ]; then
+  if [ "$target" = "all" ] || [ "$target" = "collector" ]; then
     docker compose --profile collector logs --tail 20 collector
   fi
   echo

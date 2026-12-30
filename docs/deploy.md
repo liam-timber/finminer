@@ -131,18 +131,21 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
 
 ## 다시 배포 (코드가 바뀌었을 때)
 
-`scripts/deploy.sh [all|app|collector]` 한 번 (#120). 바뀐 쪽만 배포한다.
+`scripts/deploy.sh [all|app|api|web|collector]` 한 번 (#120, #188). 바뀐 쪽만 배포한다.
 
 | 대상 | 하는 일 | 언제 |
 |---|---|---|
 | `all` (기본) | Flyway → 수집기 빌드·재시작 → API·웹 빌드·재시작·gateway | 둘 다 바뀌었을 때 |
-| `app` | Flyway → API·웹 빌드·재시작·gateway. **수집기는 건드리지 않는다** | API·웹만 바뀌었을 때, 백필 중에도 |
+| `app` | Flyway → API·웹 빌드·재시작·gateway. **수집기는 건드리지 않는다** | API·웹이 함께 바뀌었을 때, 백필 중에도 |
+| `api` | Flyway → API 빌드·재시작·gateway (웹 저장소 pull 안 함) | API만 바뀌었을 때 |
+| `web` | finminer-web pull → 웹 빌드·재시작·gateway. **Flyway 건너뜀** (웹은 DB를 쓰지 않음) | 프론트만 바뀌었을 때 |
 | `collector` | Flyway → 수집기 빌드·재시작 | 수집기만 바뀌었을 때 |
 
 끝에 빌드가 남긴 것을 정리한다 (#156): 이름표 없는 옛 이미지(`docker image prune -f`)와 빌드 캐시(최근 2GB만 남김, `docker builder prune -f --keep-storage 2GB`). 배포마다 루트 디스크(`/var/lib/containerd`)에 쌓이기 때문이다. 볼륨(DB·Redis)은 건드리지 않는다. 손으로 정리할 때도 `--volumes`, `volume prune`, `down -v`는 쓰지 않는다.
 
 pull로 `deploy.sh` 자신이 바뀌면 같은 대상으로 새 버전을 다시 실행한다 (예전 스크립트 + 새 compose 조합 방지). `logs` 아래에 지금 계정이 쓸 수 없는 폴더가 있으면 고치는 명령을 알려 주고 멈춘다.
-**백필 같은 긴 작업 중에는 수집기를 배포하지 않는다** (`all`·`collector`는 워커가 재시작되고 처리 중이던 작업은 처음부터 다시 한다). API·웹만이면 `app`으로.
+**백필 같은 긴 작업 중에는 수집기를 배포하지 않는다** (`all`·`collector`는 워커가 재시작되고 처리 중이던 작업은 처음부터 다시 한다). API·웹만이면 `app`·`api`·`web`으로.
+gateway는 대상과 상관없이 매번 다시 띄운다 (Caddyfile을 다시 읽게, 몇 초 끊김). `--no-deps`라 api·web을 함께 다시 만들지 않는다 (#188).
 새 Flyway 마이그레이션이 있으면 대상과 상관없이 적용되므로, 수집기가 쓰는 테이블을 바꾸는 마이그레이션은 긴 작업이 끝난 뒤에 배포한다. 워커는 SIGTERM을 받으면 지금 작업까지 하고 멈춘다 (최대 60초). 그 안에 못 끝낸 작업은 다시 뜬 워커가 회수해 처음부터 다시 한다 (저장은 멱등).
 
 ## 매일 일정 (KST)
