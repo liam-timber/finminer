@@ -165,6 +165,52 @@ def test_to_dividends_counts_four_per_year_for_moved_year_end():
                        2025: ["QUARTERLY", "INTERIM", "QUARTERLY", "ANNUAL"]}
 
 
+def kinds_by_year(items):
+    rows, _ = dv.to_dividends(items, {SAMSUNG: 1}, dv.TradingDays([]))
+    out = {}
+    for r in sorted(rows, key=lambda r: r.record_date):
+        out.setdefault(r.fiscal_year, []).append((r.record_date.isoformat(), r.dividend_kind))
+    return out
+
+
+def cash(*dates):
+    return [item(SAMSUNG, d, "02", amount="500", cash_rate="10") for d in dates]
+
+
+def test_moved_year_end_plus_one_interim_is_annual_and_interim():
+    """#192 실측 포스코인터내셔널: 2022까지 12/31 결산, 이후 결산 기준일 이듬해 3/31, 2025부터 8/18 중간배당 1번."""
+    got = kinds_by_year(cash("20221231", "20240331", "20250331", "20250818", "20260331", "20260818"))
+    assert got == {2022: [("2022-12-31", "ANNUAL")], 2023: [("2024-03-31", "ANNUAL")],
+                   2024: [("2025-03-31", "ANNUAL")],
+                   2025: [("2025-08-18", "INTERIM"), ("2026-03-31", "ANNUAL")],
+                   2026: [("2026-08-18", "INTERIM")]}
+
+
+def test_moved_year_end_plus_june_interim():
+    """#192 실측 롯데쇼핑·동국제강: 3/31(전년 결산) + 6/30 중간."""
+    got = kinds_by_year(cash("20231231", "20250331", "20250630"))
+    assert got == {2023: [("2023-12-31", "ANNUAL")], 2024: [("2025-03-31", "ANNUAL")],
+                   2025: [("2025-06-30", "INTERIM")]}
+
+
+def test_single_mid_year_dividend_is_interim_and_quarterly_payers_stay_quarterly():
+    """#192: SK형(12/31 결산 + 8월 1번)은 중간, KB금융형(5·8·11월 + 이듬해 2~3월 결산)은 분기 그대로.
+    진행 중인 해에 1분기만 나와도 전년도가 3번이면 분기."""
+    sk = kinds_by_year(cash("20231231", "20240814", "20241231", "20250814"))
+    assert sk == {2023: [("2023-12-31", "ANNUAL")], 2024: [("2024-08-14", "INTERIM"), ("2024-12-31", "ANNUAL")],
+                  2025: [("2025-08-14", "INTERIM")]}
+    kb = kinds_by_year(cash("20250512", "20250811", "20251114", "20260227", "20260508"))
+    assert kb == {2025: [("2025-05-12", "QUARTERLY"), ("2025-08-11", "QUARTERLY"), ("2025-11-14", "QUARTERLY"),
+                         ("2026-02-27", "ANNUAL")],
+                  2026: [("2026-05-08", "QUARTERLY")]}
+
+
+def test_single_quarterly_before_reform_is_unchanged():
+    """2022년 이전은 월로만 판단 (기준일을 옮길 수 없던 때)."""
+    got = kinds_by_year(cash("20210930", "20211231"))
+    assert got == {2021: [("2021-09-30", "QUARTERLY"), ("2021-12-31", "ANNUAL")]}
+
+
 def test_ex_dividend_date_moves_back_when_record_date_is_closed():
     # 2024-12-26(목)·27(금)·30(월) 거래, 12-31(화) 연말 휴장, 2025-01-01 신정, 01-02(목) 거래 (#145)
     days = dv.TradingDays([date(2024, 12, 26), date(2024, 12, 27), date(2024, 12, 30), date(2025, 1, 2)])
@@ -215,14 +261,15 @@ def test_kind_change_replaces_old_row_and_keeps_other_sources(pool, clean_tables
     monkeypatch.setattr(dv, "client_factory", lambda ctx: make_client(redis_client, gokr_settings, fake))
     with pool.connection() as conn:
         ids = seed(conn)
-        for kind, source in (("INTERIM", "DATA_GO_KR"), ("ANNUAL", "DART")):   # 옛 규칙으로 들어간 행, 다른 출처 행
+        # 옛 규칙(9월 = 분기)으로 들어간 행, 다른 출처 행. 새 규칙(#192): 그해 결산 말고 한 번뿐이면 중간
+        for kind, source in (("QUARTERLY", "DATA_GO_KR"), ("ANNUAL", "DART")):
             conn.execute("""INSERT INTO dividend (stock_id, fiscal_year, dividend_kind, dividend_type, record_date,
                                                   dividend_per_share, source)
                             VALUES (%s, 2025, %s, 'CASH', '2025-09-30', 361, %s)""", (ids[SAMSUNG], kind, source))
         conn.commit()
         run(conn, redis_client, gokr_settings)
         got = conn.execute("SELECT dividend_kind, source FROM dividend ORDER BY source").fetchall()
-    assert got == [("ANNUAL", "DART"), ("QUARTERLY", "DATA_GO_KR")]
+    assert got == [("ANNUAL", "DART"), ("INTERIM", "DATA_GO_KR")]
 
 
 # ── 클라이언트 ─────────────────────────────────────────
