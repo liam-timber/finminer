@@ -220,8 +220,22 @@ def process(conn: psycopg.Connection, stock_id: int, *, full: bool = False) -> t
     return "full", len(rows)
 
 
+LOCK_KEY = 159_001            # pg advisory lock: calc.price_adjusted는 한 번에 하나만 (#183)
+BUSY_DELAY_SEC = 300
+
+
 @register(JOB_TYPE)
 def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
+    """이미 다른 calc.price_adjusted가 돌고 있으면 시작하지 않고 미룬다 (#183: 같은 종목을 동시에 지우고 쓰면 충돌)."""
+    if not ctx.conn.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]:
+        raise DeferJob("다른 수정주가·총수익 계산이 실행 중", BUSY_DELAY_SEC)
+    try:
+        return _handle(ctx, params)
+    finally:
+        ctx.conn.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
+
+
+def _handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
     codes = params.get("stock_codes")
     full = bool(params.get("full"))
     if codes:
@@ -247,7 +261,7 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
             ctx.discard()
             log.warning("수정주가·총수익 계산 실패 %s: %s", code, e, extra={
                 "event": "target_failed", "stock_code": code, "error_code": type(e).__name__})
-            ctx.record_failure(code, error_code=type(e).__name__, error_message=str(e))
+            ctx.record_failure(code, tr_id=JOB_TYPE, error_code=type(e).__name__, error_message=str(e))
             ctx.checkpoint()
     log.info("수정주가·총수익: 종목 %d개 (전체 %d, 최근 %d, 일봉 없음 %d), 쓴 행 %d", len(stocks), counts["full"],
              counts["recent"], counts["empty"], written, extra={

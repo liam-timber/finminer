@@ -256,6 +256,7 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
     client = client_factory(ctx)
     saved = items_total = dups = no_data = unknown_rcept = 0
     by_fs = {"CFS": 0, "OFS": 0}
+    failed_corps: set[str] = set()
     try:
         for report in todo:
             key = f"{report.corp_code}:{report.report_code}:{report.period_end:%Y%m}"
@@ -273,7 +274,6 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
                                 extra={"event": "financial_unknown_rcept"})
                     continue
                 n, d = save(ctx.conn, report, version, fs_div, rows)
-                ctx.resolve(key)
                 ctx.checkpoint()
                 saved += 1
                 items_total += n
@@ -284,9 +284,15 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
             except Exception as e:  # noqa: BLE001 - 보고서 하나 실패는 기록하고 다음으로
                 ctx.discard()
                 log.warning("재무 %s 실패: %s", key, e, extra={"event": "target_failed", "error_code": type(e).__name__})
-                ctx.record_failure(key, tr_id="fnlttSinglAcntAll.json", error_code=type(e).__name__,
-                                   error_message=str(e))
+                # 실패 키는 회사 고유번호 (재수집이 그 회사만 다시 넣는다, #183). 보고서는 메시지에
+                failed_corps.add(report.corp_code)
+                ctx.record_failure(report.corp_code, tr_id="fnlttSinglAcntAll.json", error_code=type(e).__name__,
+                                   error_message=f"{key}: {e}")
                 ctx.checkpoint()
+        # 재수집으로 다시 받은 회사는 이번에 실패한 보고서가 없을 때만 해결
+        for corp in {r.corp_code for r in todo} - failed_corps:
+            ctx.resolve(corp)
+        ctx.checkpoint()
     finally:
         client.close()
     log.info("재무제표: 보고서 %d개 중 받을 것 %d개 → 저장 %d (연결 %d, 별도 %d, 항목 %d, 겹친 계정 %d), "
