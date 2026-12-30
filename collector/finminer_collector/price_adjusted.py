@@ -19,6 +19,10 @@
 - 현금배당: 기준 시점 앞의 배당락만 / 일봉: 기준 시점 앞의 행 수·첫날·종가 합 (옛 구간 재수집·백필)
 수정 이벤트는 매일 최근 구간을 지우고 다시 넣어서 시각(created_at)으로는 변경을 알 수 없다.
 
+계산 시작일 (#170): 수정 이벤트에 SERIES_BREAK(LS 비율이 실제 주가와 맞지 않는 날, ratio 1)가 있으면 마지막 SERIES_BREAK
+날부터 만든다 (그날 지수 = 1). 그 앞은 틀린 비율이 섞여 있어 원주가만 둔다. 시작일이 생기거나 바뀌면 이벤트가 바뀌어
+지문이 달라지므로 그 종목 전체를 다시 계산한다.
+
 데이터 주의: 2001년 이전은 금액 없는 현금배당이 빠져 지수가 실제보다 낮다 (배당 2단계 전).
 수정주가는 오늘 기준이라 과거 시점에 몰랐던 이벤트가 들어 있다.
 
@@ -44,6 +48,7 @@ from .jobs import register
 log = logging.getLogger(__name__)
 
 JOB_TYPE = "calc.price_adjusted"
+METHOD_BREAK = "SERIES_BREAK"   # price_adjustment.METHOD_BREAK (그 모듈은 LS 클라이언트를 가져와 여기서 import하지 않는다)
 RECENT_DAYS = 45          # 증분 때 다시 계산하는 최근 구간 (일봉 재수집 14일보다 넉넉히)
 PREC = 40
 Q_FACTOR, Q_PRICE, Q_RETURN, Q_INDEX = Decimal("1e-10"), Decimal("1e-4"), Decimal("1e-12"), Decimal("1e-12")
@@ -153,6 +158,12 @@ def load_inputs(conn: psycopg.Connection, stock_id: int) -> tuple[list[tuple[dat
     return events, dividends
 
 
+def series_start(conn: psycopg.Connection, stock_id: int) -> date | None:
+    """마지막 SERIES_BREAK 날 (#170). 없으면 None (첫 거래일부터)."""
+    return conn.execute("SELECT max(event_date) FROM price_adjustment_event WHERE stock_id = %s AND method = %s",
+                        (stock_id, METHOD_BREAK)).fetchone()[0]
+
+
 def fingerprint(conn: psycopg.Connection, stock_id: int, events: Sequence[tuple[date, Decimal]],
                 dividends: Sequence[tuple[date, Decimal]], cutoff: date) -> str:
     """기준 시점(cutoff) 앞의 입력 지문 (#171). 수정 이벤트는 전부, 배당·일봉은 cutoff 앞만."""
@@ -211,8 +222,9 @@ def process(conn: psycopg.Connection, stock_id: int, *, full: bool = False) -> t
             save(conn, stock_id, rows, anchor[0] + timedelta(days=1),
                  fingerprint(conn, stock_id, events, dividends, last - timedelta(days=RECENT_DAYS)))
             return "recent", len(rows)
-    prices = load_prices(conn, stock_id)
+    prices = load_prices(conn, stock_id, series_start(conn, stock_id))
     if not prices:
+        save(conn, stock_id, [], None, "")   # 시작일 뒤 일봉이 없으면 남은 행도 지운다 (상태는 갱신 안 함)
         return "empty", 0
     rows = compute(prices, events, dividends)
     save(conn, stock_id, rows, None,

@@ -99,6 +99,11 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    - 이후 평일 20:40 배당 뒤 자동 (`then`). 최근 45일보다 앞의 입력이 같은 종목은 최근 45일만, 과거가 바뀐 종목(새 수정 이벤트, 옛 배당 정정, 옛 일봉 재수집)만 전체 (#171)
    - 지문과 상관없이 다시: `--params '{"full": true}'`
    - 현금배당은 배당락일에 반영, 주식배당은 수정 계수에 있어 제외. 2001년 이전은 금액 없는 배당이 빠져 지수가 낮다
+   - **수정 이벤트 규칙이 바뀌면** (#170 LS 비율 검증 등) t1305를 다시 부르지 않고 저장된 기준가·LS rate로 전 기간 이벤트를 다시 만든 뒤 계산한다. DB만 읽는다 (LS 호출 없음)
+     ```bash
+     scripts/enqueue.sh ls.price_adjustment --params '{"from": "1985-01-01", "to": "<오늘>", "no_fetch": true, "then": ["calc.price_adjusted"]}'
+     ```
+     이벤트가 바뀐 종목만 전체 다시 계산된다 (지문). 로그 `adjust_rate_rejected`(뺀 LS 비율), `adjust_series_break`(수정주가 시작일). 18:30 일봉 → 수정 계수와 겹치지 않는 시각에
 
 10. **DART 재무제표 (#17)**: 회사마다 2015 사업연도부터 (백필 큐, 회사 약 2,700개). 공시 목록(#16)이 먼저 있어야 한다
    ```bash

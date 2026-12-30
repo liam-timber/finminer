@@ -159,6 +159,51 @@ def test_rate_disagreement_still_uses_rate_even_for_small_difference():
     assert [(e.method, e.ratio) for e in decision.events] == [("LS_RATE", Decimal("0.5000000000"))]
 
 
+# ── LS 비율 검증 (#170) ─────────────────────────────────
+
+def test_ls_rate_that_does_not_move_the_price_is_dropped():
+    """실측 014160 1995-12-13: rate 2167.50% (비율 22.675)인데 1,323 → 1,211원 (×0.915). 가짜 이벤트."""
+    d = weekdays(date(1995, 12, 12), 3)
+    rows = [price(d[0], 1323), price(d[1], 1211, rate="2167.50"), price(d[2], 1200)]
+    decision = pa.events_from(rows, d[1])
+    assert decision.events == [] and decision.breaks == []
+    assert [x for x, _ in decision.rejected] == [d[1]]
+
+
+def test_wrong_ls_rate_on_a_real_move_becomes_series_break():
+    """실측 014160 2001-05-28: 감자인데 rate 20100% (비율 202), 실제 40 → 371원 (×9.3). 그날부터 수정주가."""
+    d = weekdays(date(2001, 5, 25), 3)
+    rows = [price(d[0], 40), price(d[1], 371, rate="20100.00"), price(d[2], 380)]
+    decision = pa.events_from(rows, d[1])
+    assert [(e.event_date, e.method, e.ratio, e.ls_rate) for e in decision.events] == [
+        (d[1], "SERIES_BREAK", Decimal("1.0000000000"), Decimal("20100.00"))]
+    assert [x for x, _ in decision.breaks] == [d[1]] and decision.rejected == []
+
+
+def test_capital_reduction_relisting_day_keeps_ls_rate():
+    """감자 재상장 첫날은 기준가 대비 크게 움직인다: 000270 1999-03-05 gap 0.531, 028300 2005-06-01 gap 1.624."""
+    d = weekdays(date(1999, 3, 4), 2)
+    down = pa.events_from([price(d[0], 1070), price(d[1], 9100, rate="1500.90")], d[1])
+    up = pa.events_from([price(d[0], 1730), price(d[1], 14050, rate="400.00")], d[1])
+    assert [(e.method, e.ratio) for e in down.events] == [("LS_RATE", Decimal("16.0090000000"))]
+    assert [(e.method, e.ratio) for e in up.events] == [("LS_RATE", Decimal("5.0000000000"))]
+    assert down.rejected == down.breaks == up.rejected == up.breaks == []
+
+
+def test_base_ratio_is_used_when_ls_rate_is_rejected_but_base_matches():
+    d = weekdays(date(2003, 6, 2), 2)
+    decision = pa.events_from([price(d[0], 10000, 10000), price(d[1], 5100, 5000, "900.00")], d[1])
+    assert [(e.method, e.ratio) for e in decision.events] == [("BASE_PRICE", Decimal("0.5000000000"))]
+    assert [x for x, _ in decision.rejected] == [d[1]] and len(decision.disagreements) == 1
+
+
+def test_no_trade_day_ls_rate_is_not_checked():
+    """거래량 0이면 종가가 기세라 맞춰 볼 수 없다: 그대로 쓴다."""
+    d = weekdays(date(1999, 4, 7), 2)
+    decision = pa.events_from([price(d[0], 439), price(d[1], 395, rate="2057.10", volume=0)], d[1])
+    assert [e.method for e in decision.events] == ["LS_RATE"] and decision.rejected == []
+
+
 # ── 가짜 LS 서버 ────────────────────────────────────────
 
 class FakeT1305:
@@ -305,6 +350,33 @@ def test_rerun_replaces_events_in_range_only(pool, clean_tables, redis_client, l
             {"stock_codes": ["035720"], "from": days[5].isoformat(), "to": days[-1].isoformat()})
         events = conn.execute("SELECT event_date FROM price_adjustment_event ORDER BY 1").fetchall()
     assert [d for (d,) in events] == [date(1999, 1, 4), days[10], days[20]]   # 구간 밖은 그대로, 구간 안 가짜는 지워짐
+
+
+def test_no_fetch_rebuilds_events_from_stored_prices_without_ls(pool, clean_tables, redis_client, ls_settings,
+                                                                 monkeypatch, caplog):
+    """규칙이 바뀌면 t1305 없이 저장된 원주가·기준가·LS rate로 이벤트만 다시 만든다 (#170 배포 때 전 기간)."""
+    def no_client(ctx):
+        raise AssertionError("no_fetch인데 LS 클라이언트를 만듦")
+    monkeypatch.setattr(pa, "client_factory", no_client)
+    days = weekdays(date(1995, 12, 11), 6)
+    closes = [1300, 1323, 1211, 1200, 40, 371]
+    with pool.connection() as conn:
+        sid = insert_stock(conn, "014160")
+        insert_raw(conn, sid, list(zip(days, closes)), rates={days[2]: "2167.50", days[5]: "20100.00"})
+        conn.execute("""INSERT INTO price_adjustment_event (stock_id, event_date, ratio, method, ls_rate, source)
+                        VALUES (%s, %s, 22.675, 'LS_RATE', 2167.50, 'LS'), (%s, %s, 202, 'LS_RATE', 20100.00, 'LS')""",
+                     (sid, days[2], sid, days[5]))
+        with caplog.at_level(logging.INFO, logger="finminer_collector.price_adjustment"):
+            result = run(conn, redis_client, ls_settings,
+                         {"stock_codes": ["014160"], "from": "1985-01-04", "to": days[-1].isoformat(), "no_fetch": True})
+        events = conn.execute("SELECT event_date, ratio, method FROM price_adjustment_event ORDER BY 1").fetchall()
+    assert (result.total_count, result.success_count) == (1, 1)
+    # days[4]: 1200 → 40원은 표시 없는 원주가 변화라 이벤트가 아니다 (기준가 없음). days[5]만 시작일
+    assert events == [(days[5], Decimal("1.0000000000"), "SERIES_BREAK")]
+    logged = [r.event for r in caplog.records if getattr(r, "event", "").startswith("adjust_")]
+    assert logged == ["adjust_rate_rejected", "adjust_series_break", "adjust_summary"]
+    summary = caplog.records[-1]
+    assert (summary.rejected_count, summary.break_count) == (1, 1)
 
 
 def test_failure_is_recorded(pool, clean_tables, redis_client, ls_settings, monkeypatch):

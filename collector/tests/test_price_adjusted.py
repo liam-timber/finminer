@@ -166,6 +166,28 @@ def test_only_changes_before_recent_window_trigger_full(pool, clean_tables, redi
 
 # ── 한 번에 하나만 (#183) ──────────────────────────────
 
+def test_series_break_starts_the_adjusted_series(pool, clean_tables, redis_client, settings):
+    """#170: SERIES_BREAK가 생기면 그 종목 전체를 다시, 그날부터 (그날 지수 1). 앞의 틀린 비율은 쓰지 않는다."""
+    with pool.connection() as conn:
+        sid = seed(conn)
+        run(conn, redis_client, settings)
+        assert stored(conn)[0][0] == date(2026, 1, 2)
+        conn.execute("""INSERT INTO price_adjustment_event (stock_id, event_date, ratio, ratio_error, method, source)
+                        VALUES (%s, '2026-01-20', 202, 0, 'LS_RATE', 'LS'), (%s, '2026-03-02', 1, 0, 'SERIES_BREAK', 'LS')""",
+                     (sid, sid))
+        conn.commit()
+        assert pa.process(conn, sid)[0] == "full"
+        conn.commit()
+        rows = stored(conn)
+        assert pa.process(conn, sid)[0] == "recent"                  # 다음 날은 최근만, 결과 그대로
+        conn.commit()
+        assert stored(conn) == rows
+    assert rows[0][0] == date(2026, 3, 2)
+    assert rows[0][1] == 1 and rows[0][8] is None and rows[0][9] == 1   # 계수 1, 첫날 수익률 없음, 지수 1
+    assert all(r[1] == 1 for r in rows)                                  # 시작일 앞의 202·0.5는 곱하지 않는다
+    assert {r[0]: r for r in rows}[date(2026, 3, 30)][7] == 361          # 시작일 뒤 배당은 그대로
+
+
 def test_second_run_defers_while_first_is_running(pool, clean_tables, redis_client, settings):
     from finminer_collector.jobqueue import DeferJob
     from finminer_collector.retry_failures import TARGET_PARAMS

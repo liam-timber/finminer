@@ -68,7 +68,8 @@ data class AdjustmentEvent(
     val date: LocalDate,
     /** 예: 50:1 액면분할 = 0.02 */
     val ratio: BigDecimal,
-    /** BASE_PRICE: 기준가 / 전일 종가 (정확), LS_RATE: 기준가가 없는 날 LS 수정비율 (소수 둘째 자리 % 반올림) */
+    /** BASE_PRICE: 기준가 / 전일 종가 (정확), LS_RATE: 기준가가 없는 날 LS 수정비율 (소수 둘째 자리 % 반올림),
+     *  SERIES_BREAK: 수정주가 시작일 (LS 비율이 실제 주가와 맞지 않아 이 날 앞은 수정주가가 없다, ratio = 1, #170) */
     val method: String,
 )
 
