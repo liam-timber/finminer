@@ -116,7 +116,14 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    - 백필 큐 작업은 DART를 하루 16,000건까지만 쓴다 (`DART_BACKFILL_BUDGET`, #179). 남는 약 3,000건으로 매일 20:00 공시·재무가 제때 돈다. 평일 약 8~10일, 넘으면 다음 날 06:10으로 미룸
    - 이후 평일 20:00 공시 목록 뒤 자동 (`then`): 그 기간에 올라온 정기보고서의 새 버전만
 
-11. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
+11. **금융위 주식시세 (#185)**: 2020-01-02부터 (호출은 평일 하루 1번, 약 1,800번, 하루 한도 9,000 안). 공공데이터포털 **금융위원회_주식시세정보** 활용 신청 (같은 키, **V3 경로만 됨**)
+   ```bash
+   scripts/enqueue.sh datagokr.stock_price --params '{"from": "2020-01-02", "to": "<오늘>"}'
+   ```
+   - 받은 뒤 이전상장일 이벤트를 고치려면 수정 계수를 저장된 값으로 다시 (9번의 `no_fetch`, LS 호출 없음)
+   - 이후 평일 18:00 최근 10일 자동. 이용 조건: 공공누리 제1유형 (출처 표시)
+
+12. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
 ## 진행 확인
 
@@ -149,6 +156,7 @@ cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시
 | 평일 06:30 | 로그 정리 | 90일 지난 `logs/collector` 파일 삭제 |
 | 평일 07:30 | `ls.stock_master` | 장 전. 신규 상장·종목명·시장 변경, 폐지(추정) |
 | 평일 07:50 | `datagokr.holiday` → `calc.trading_calendar` | 공휴일 올해·내년 (호출 2번, #149), 이어서 달력 다시 계산 |
+| 평일 18:00 | `datagokr.stock_price` **최근 10일** | 금융위 주식시세 (#185, 하루 호출 1번). 날짜별 시장 구분 → 수정 계수의 이전상장일 판단. 자료가 올라오는 시각은 확인 필요라 최근 10일을 다시 받음 |
 | 평일 18:30 | `ls.daily_price`, `ls.investor_flow` **최근 14일** (`lookback_days`) | 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
 | 평일 20:00 이어서 | `dart.financial` | 새로 올라온 정기보고서(원본·정정본)의 재무제표 (#17) |
 | 평일 20:30 | DB 백업 | `pg_dump` → GCS. 수집 뒤, 종료 전 |

@@ -28,6 +28,7 @@ from . import trading_calendar as _trading_calendar  # noqa: E402,F401  거래�
 from . import dart_disclosure as _dart_disclosure  # noqa: E402,F401  DART 공시 목록 (#16)
 from . import dividend as _dividend  # noqa: E402,F401  배당 (#18)
 from . import holiday as _holiday  # noqa: E402,F401  공휴일 (#149)
+from . import stock_price_fsc as _stock_price_fsc  # noqa: E402,F401  금융위 주식시세 (#185)
 from . import price_adjusted as _price_adjusted  # noqa: E402,F401  수정주가·총수익 지수 (#159)
 from . import dart_financial as _dart_financial  # noqa: E402,F401  DART 재무제표 (#17)
 from . import retry_failures as _retry_failures  # noqa: E402,F401  실패 재수집 (#84)

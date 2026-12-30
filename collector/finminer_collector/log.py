@@ -39,6 +39,7 @@ EXTRA_FIELDS = (
     "tr_cd", "stock_code", "error_code", "delay_sec", "retry_attempt", "count",
     "kind", "first_date", "last_date", "max_diff",
     "base_events", "rate_events", "mismatch_count", "ignored_count", "rejected_count", "break_count",
+    "listing_count",
 )
 
 _job_context: contextvars.ContextVar[dict[str, Any]] = contextvars.ContextVar("job_context", default={})

@@ -204,6 +204,17 @@ def test_no_trade_day_ls_rate_is_not_checked():
     assert [e.method for e in decision.events] == ["LS_RATE"] and decision.rejected == []
 
 
+# ── 이전상장일 (#185) ──────────────────────────────────
+
+def test_listing_day_base_price_is_not_an_event():
+    """실측 232830 2023-06-29: 코넥스 종가 7,570 → 코스닥 첫날 기준가 3,000(공모가). 이벤트가 아니다."""
+    d = weekdays(date(2023, 6, 27), 4)
+    rows = [price(d[0], 7100, 7100), price(d[1], 7570, 7100), price(d[2], 9150, 3000), price(d[3], 8000, 9150)]
+    assert [e.event_date for e in pa.events_from(rows, d[1]).events] == [d[2]]     # 판단 없으면 지금까지처럼 이벤트
+    decision = pa.events_from(rows, d[1], listing_date=d[2])
+    assert decision.events == [] and decision.listings == [d[2]]
+
+
 # ── 가짜 LS 서버 ────────────────────────────────────────
 
 class FakeT1305:
@@ -377,6 +388,32 @@ def test_no_fetch_rebuilds_events_from_stored_prices_without_ls(pool, clean_tabl
     assert logged == ["adjust_rate_rejected", "adjust_series_break", "adjust_summary"]
     summary = caplog.records[-1]
     assert (summary.rejected_count, summary.break_count) == (1, 1)
+
+
+def fsc(conn, isin, rows):
+    conn.cursor().executemany("""INSERT INTO daily_price_fsc (isin, trade_date, stock_code, name, market, close_price, source)
+                        VALUES (%s, %s, %s, 'x', %s, 1, 'DATA_GO_KR')""", [(isin, d, isin[3:9], m) for d, m in rows])
+
+
+def test_main_listing_date_uses_fsc_markets(pool, clean_tables, redis_client, ls_settings, monkeypatch):
+    """코넥스 → 코스닥은 이전상장일, 장외(시세 없음) → 코스닥도, 거래정지 뒤 재개·출처 시작 전은 아니다."""
+    monkeypatch.setattr(pa, "client_factory", lambda ctx: (_ for _ in ()).throw(AssertionError("LS 호출")))
+    d = weekdays(date(2023, 6, 26), 5)
+    with pool.connection() as conn:
+        konex, otc, halted, old = (insert_stock(conn, c) for c in ("232830", "096250", "005930", "000660"))
+        other = "KR7999999003"   # 시장 전체 자료가 그날 있음을 보여 주는 다른 종목
+        fsc(conn, other, [(x, "KOSPI") for x in d])
+        fsc(conn, "KR7232830003", [(d[0], "KONEX"), (d[1], "KONEX"), (d[2], "KONEX"), (d[3], "KOSDAQ"), (d[4], "KOSDAQ")])
+        fsc(conn, "KR7096250003", [(d[3], "KOSDAQ"), (d[4], "KOSDAQ")])
+        fsc(conn, "KR7005930003", [(d[0], "KOSPI"), (d[3], "KOSPI"), (d[4], "KOSPI")])        # d[1]·d[2] 거래정지
+        fsc(conn, "KR7000660003", [(date(2020, 1, 2), "KOSPI")])
+        for sid in (konex, otc, halted):
+            insert_raw(conn, sid, [(x, 1000) for x in d])
+        insert_raw(conn, old, [(date(2019, 12, 30), 1000), (date(2020, 1, 2), 1000)])
+        rows = pa.load_prices(conn, [konex, otc, halted, old], date(2019, 1, 1), d[-1])
+        got = {sid: pa.main_listing_date(conn, sid, rows[sid]) for sid in (konex, otc, halted, old)}
+        conn.rollback()
+    assert got == {konex: d[3], otc: d[3], halted: None, old: None}
 
 
 def test_failure_is_recorded(pool, clean_tables, redis_client, ls_settings, monkeypatch):

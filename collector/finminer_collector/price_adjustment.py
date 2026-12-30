@@ -17,7 +17,12 @@
   주가는 그대로, 2001-05-28 감자 비율 202인데 실제 ×9.3 → 수정 계수가 컬럼 한도를 넘음. 서버 대조: LS_RATE 202개 중 47개).
   gap = 그날 종가 ÷ (전일 종가 × ratio)가 0.45~2.5(감자 재상장 첫날 등락 포함)면 그대로, 벗어나면 실제 변화(종가 ÷ 전일 종가)가
   0.85~1.15일 때 가짜 이벤트로 빼고, 그 밖이면 SERIES_BREAK(ratio 1) = 수정주가 계산 시작일. 기준가 비율이 맞으면 기준가를 쓴다.
-  거래량 0인 날(종가가 기세)은 검증하지 않는다. 기준가(BASE_PRICE) 이벤트는 검증하지 않는다 (코넥스 이전상장일 등은 #185)
+  거래량 0인 날(종가가 기세)은 검증하지 않는다. 기준가(BASE_PRICE) 이벤트는 검증하지 않는다
+- 이전상장일 (#185): 코넥스·장외에서 코스피·코스닥으로 옮긴 첫날은 기준가가 공모가라 이벤트를 만들지 않는다
+  (232830 2023-06-29: 코넥스 종가 7,570 → 기준가 3,000). 판단은 금융위 주식시세(daily_price_fsc, 2020-01-02부터):
+  그 종목(ISIN)이 처음 코스피·코스닥인 날이고, 그 전 거래일에 시세 자료가 있는데(출처가 그날을 덮음) 코스피·코스닥이
+  아니었으면 이전상장일. 거래정지 뒤 재개는 앞서 코스피·코스닥 행이 있어 걸리지 않는다. 2019년 이전은 판단하지 못한다.
+  그날 자료가 아직 없으면(저녁 수집이 시세보다 먼저) 다음 날 최근 14일을 다시 만들 때 고쳐진다
 - 검증: 기준가와 rate가 맞지 않은 날 adjust_rate_mismatch, 무시한 날 base_unflagged_ignored,
   LS 비율을 뺀 날 adjust_rate_rejected, 계산 시작일 adjust_series_break.
 - 저장: 받은 구간 [from, to] 안의 그 종목 이벤트를 지우고 다시 만든다 (멱등, 사라진 이벤트도 정리).
@@ -153,6 +158,7 @@ class Decision:
     disagreements: list[tuple[date, str]]   # 기준가와 LS rate가 맞지 않은 날 (rate를 씀)
     ignored: list[date]                     # 기준가만 다른 날 중 쓰지 않은 날 (표시 없는 NXT 개장 뒤·거래량 0, 사유 없는 2원 이하)
     rejected: list[tuple[date, str]] = field(default_factory=list)   # 실제 주가와 맞지 않아 뺀 LS 비율 (#170)
+    listings: list[date] = field(default_factory=list)               # 이전상장일이라 이벤트를 만들지 않은 날 (#185)
     breaks: list[tuple[date, str]] = field(default_factory=list)     # 수정주가 계산 시작일 SERIES_BREAK (#170)
 
 
@@ -176,9 +182,9 @@ def _checked_rate(prev: PriceRow, cur: PriceRow, base: Event | None, decision: D
     if cur.volume == 0 or prev.close_price <= 0 or cur.close_price <= 0 or _gap_ok(prev, cur, event.ratio):
         return event
     actual = (Decimal(cur.close_price) / Decimal(prev.close_price)).quantize(Decimal("0.001"))
-    why = f"rate {cur.ls_rate}% (비율 {event.ratio.normalize()})인데 실제 ×{actual}"
+    why = f"rate {cur.ls_rate}% (비율 {event.ratio.normalize():f})인데 실제 ×{actual}"
     if base is not None and _gap_ok(prev, cur, base.ratio):
-        decision.rejected.append((cur.trade_date, f"{why}, 기준가 비율 {base.ratio.normalize()}을 씀"))
+        decision.rejected.append((cur.trade_date, f"{why}, 기준가 비율 {base.ratio.normalize():f}을 씀"))
         return base
     if FLAT_MIN <= actual <= FLAT_MAX:
         decision.rejected.append((cur.trade_date, f"{why}, 주가가 그대로라 이벤트 아님"))
@@ -188,8 +194,10 @@ def _checked_rate(prev: PriceRow, cur: PriceRow, base: Event | None, decision: D
                  cur.ls_jongchk or None, cur.ls_rate)
 
 
-def events_from(rows: Sequence[PriceRow], start: date) -> Decision:
+def events_from(rows: Sequence[PriceRow], start: date, listing_date: date | None = None) -> Decision:
     """rows(날짜 오름차순, 구간 첫날의 전일 포함)에서 start 이후 이벤트.
+
+    listing_date: 이전상장일 (#185, main_listing_date). 그날은 기준가·rate와 상관없이 이벤트를 만들지 않는다.
 
     - LS rate가 있는 날: 기준가 비율이 rate 반올림 범위 안이면 기준가 비율(정확), 아니면 rate.
     - LS 표시(jongchk·rate)가 없는데 기준가 ≠ 전일 종가: NXT 개장 전이면 이벤트(BASE_PRICE), 뒤면 무시.
@@ -218,6 +226,10 @@ def events_from(rows: Sequence[PriceRow], start: date) -> Decision:
 
     for prev, cur in zip(rows, rows[1:]):
         if cur.trade_date < start:
+            continue
+        if cur.trade_date == listing_date:
+            if cur.base_price not in (None, prev.close_price) or (cur.ls_rate or 0) != 0:
+                decision.listings.append(cur.trade_date)
             continue
         has_rate = cur.ls_rate is not None and cur.ls_rate != 0 and cur.ls_rate > -100
         flagged = has_rate or bool(cur.ls_jongchk)
@@ -268,6 +280,22 @@ def load_prices(conn: psycopg.Connection, stock_ids: Sequence[int], start: date,
         return out
 
 
+def main_listing_date(conn: psycopg.Connection, stock_id: int, rows: Sequence[PriceRow]) -> date | None:
+    """이전상장일 (#185): 금융위 주식시세에서 그 종목이 처음 코스피·코스닥인 날 D. 일봉에 D 앞 거래일 P가 있고,
+    P에 시세 자료가 있는데(출처가 그날을 덮음) 그 종목이 코스피·코스닥이 아니었을 때만 (코넥스이거나 행 없음).
+    출처 시작(2020-01-02) 전이거나 P 자료가 없으면 판단하지 않는다 (None)."""
+    first = conn.execute(
+        """SELECT min(f.trade_date) FROM daily_price_fsc f JOIN stock s ON s.isin = f.isin
+           WHERE s.id = %s AND f.market IN ('KOSPI', 'KOSDAQ')""", (stock_id,)).fetchone()[0]
+    if first is None:
+        return None
+    prev = max((r.trade_date for r in rows if r.trade_date < first), default=None)
+    if prev is None:
+        return None
+    covered = conn.execute("SELECT EXISTS (SELECT 1 FROM daily_price_fsc WHERE trade_date = %s)", (prev,)).fetchone()[0]
+    return first if covered else None
+
+
 def save_base_prices(conn: psycopg.Connection, stock_id: int, values: Sequence[tuple[date, int]]) -> None:
     if values:
         with conn.cursor() as cur:
@@ -300,6 +328,7 @@ class StockSummary:
     ignored: int = 0
     rejected: int = 0
     breaks: int = 0
+    listings: int = 0
 
 
 def process(conn: psycopg.Connection, client: LsClient | None, stock_code: str, start: date, end: date) -> StockSummary:
@@ -309,6 +338,7 @@ def process(conn: psycopg.Connection, client: LsClient | None, stock_code: str, 
     prices = load_prices(conn, [p.id for p in periods], start - PREV_LOOKBACK, end)
 
     base_total = rate_total = mismatch_total = disagree_total = ignored_total = rejected_total = break_total = 0
+    listing_total = 0
     for stock_id, rows in prices.items():
         # 1) 기준가 저장: t1305 종가가 원주가와 같은 날만
         to_save, mismatched = [], []
@@ -325,8 +355,8 @@ def process(conn: psycopg.Connection, client: LsClient | None, stock_code: str, 
         rows = [PriceRow(r.trade_date, r.close_price, saved.get(r.trade_date, r.base_price), r.ls_jongchk, r.ls_rate,
                          r.volume) for r in rows]
 
-        # 2) 이벤트 다시 만들기
-        decision = events_from(rows, start)
+        # 2) 이벤트 다시 만들기 (이전상장일은 빼고, #185)
+        decision = events_from(rows, start, main_listing_date(conn, stock_id, rows))
         events, disagreements = decision.events, decision.disagreements
         save_events(conn, stock_id, start, end, events)
         ignored_total += len(decision.ignored)
@@ -338,6 +368,10 @@ def process(conn: psycopg.Connection, client: LsClient | None, stock_code: str, 
                             "last_date": decision.ignored[-1].isoformat()})
 
         rejected_total += len(decision.rejected)
+        listing_total += len(decision.listings)
+        for d in decision.listings:
+            log.info("t1305 %s: 이전상장일 %s은 기준가가 공모가라 수정 이벤트로 쓰지 않음", stock_code, d, extra={
+                "event": "adjust_listing_skipped", "tr_cd": TR_CD, "stock_code": stock_code, "first_date": d.isoformat()})
         break_total += len(decision.breaks)
         _log_checked(stock_code, "adjust_rate_rejected", "실제 주가와 맞지 않아 뺀 LS 비율", decision.rejected)
         _log_checked(stock_code, "adjust_series_break", "수정주가 계산 시작일 (LS 비율이 틀림)", decision.breaks)
@@ -349,7 +383,7 @@ def process(conn: psycopg.Connection, client: LsClient | None, stock_code: str, 
         _log_close_mismatches(stock_code, mismatched)
         _log_disagreements(stock_code, disagreements)
     return StockSummary(base_total, rate_total, mismatch_total, disagree_total, ignored_total, rejected_total,
-                        break_total)
+                        break_total, listing_total)
 
 
 def _log_close_mismatches(stock_code: str, found: Sequence[tuple[date, int, int]]) -> None:
@@ -388,7 +422,7 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
     codes: list[str] = params.get("stock_codes") or daily_price._active_codes(ctx.conn, end)
     client = None if params.get("no_fetch") else client_factory(ctx)
     success = base_total = rate_total = mismatch_total = disagree_total = ignored_total = 0
-    rejected_total = break_total = 0
+    rejected_total = break_total = listing_total = 0
     try:
         for code in codes:
             try:
@@ -400,6 +434,7 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
                 ignored_total += summary.ignored
                 rejected_total += summary.rejected
                 break_total += summary.breaks
+                listing_total += summary.listings
                 ctx.resolve(code)
                 ctx.checkpoint()
                 success += 1
@@ -413,11 +448,11 @@ def handle(ctx: JobContext, params: dict[str, Any]) -> JobResult:
         if client is not None:
             client.close()
     log.info("수정 계수: 기준가 이벤트 %d개, rate 이벤트 %d개, 종가 불일치 %d일, rate와 다른 날 %d일, "
-             "표시 없어 무시 %d일, 주가와 안 맞아 뺀 rate %d일, 계산 시작일 %d일 (%s~%s, 종목 %d개)",
+             "표시 없어 무시 %d일, 주가와 안 맞아 뺀 rate %d일, 계산 시작일 %d일, 이전상장일 %d일 (%s~%s, 종목 %d개)",
              base_total, rate_total, mismatch_total, disagree_total, ignored_total, rejected_total, break_total,
-             start, end, len(codes), extra={
+             listing_total, start, end, len(codes), extra={
                  "event": "adjust_summary", "base_events": base_total, "rate_events": rate_total,
                  "mismatch_count": mismatch_total, "count": disagree_total, "ignored_count": ignored_total,
-                 "rejected_count": rejected_total, "break_count": break_total,
+                 "rejected_count": rejected_total, "break_count": break_total, "listing_count": listing_total,
                  "first_date": start.isoformat(), "last_date": end.isoformat()})
     return JobResult(total_count=len(codes), success_count=success)
