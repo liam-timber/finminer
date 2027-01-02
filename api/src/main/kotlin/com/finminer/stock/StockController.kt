@@ -18,7 +18,7 @@ import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
 import java.time.LocalDate
 
-/** 종목 목록(#118)·검색·상세 (#21)·배당 (#147). 사용자 웹(finminer-web)이 쓴다. 계약은 OpenAPI 명세(/v3/api-docs). */
+/** 종목 목록(#118)·검색·상세 (#21)·배당 (#147). 사용자 웹(finminer-web)이 쓴다. 연동 기준은 OpenAPI 명세(/v3/api-docs). */
 @Tag(name = "종목")
 @RestController
 @RequestMapping("/api/stocks")

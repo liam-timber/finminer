@@ -287,7 +287,7 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
 4. Google 관리 인증서 발급 대기 (DNS 반영 뒤 수십 분~수 시간). 상태: `gcloud compute ssl-certificates describe finminer-web-cert --global --format='value(managed.status)'` → `ACTIVE`
 5. 브라우저에서 `https://<웹 주소>` → Google 로그인 → 화면
 
-### web 컨테이너 계약 (finminer-web Dockerfile)
+### web 컨테이너 조건 (finminer-web Dockerfile)
 - 저장소 루트에 `Dockerfile`. 빌드 결과는 정적 파일 + SPA 라우팅 (모르는 경로는 `index.html`)
 - **non-root, :8080**, 특별한 리눅스 권한 없이 동작 (compose가 `cap_drop: ALL`, 읽기 전용 파일 시스템, `/tmp`만 쓰기)
 - API는 같은 출처 `/api` (API 주소를 빌드에 넣지 않는다)
