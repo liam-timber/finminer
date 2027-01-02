@@ -101,18 +101,22 @@ main() {
         exit 1
       fi
     done
-    # airflow-db-init(계정·DB) → airflow-init(메타DB 스키마·관리자) → 4개 컨테이너. 앞의 둘은 한 번 돌고 끝난다
-    docker compose --profile airflow pull --quiet
-    docker compose --profile airflow up -d
+    # airflow-db-init(계정·DB) → airflow-init(메타DB 스키마·관리자) → 4개 컨테이너. 앞의 둘은 한 번 돌고 끝난다.
+    # Airflow 이미지만 받고 Airflow 서비스만 올린다: 프로필 전체를 pull하면 postgres:17도 새로 받아
+    # DB 컨테이너가 다시 만들어졌다 (#205). postgres·redis는 이미 떠 있으면 그대로 둔다
+    airflow_services="airflow-db-init airflow-init airflow-apiserver airflow-scheduler airflow-dag-processor airflow-triggerer"
+    docker compose --profile airflow pull --quiet airflow-scheduler
+    # shellcheck disable=SC2086
+    docker compose --profile airflow up -d $airflow_services
     healthy=0
-    for _ in $(seq 1 36); do
+    for _ in $(seq 1 72); do
       healthy="$(docker compose --profile airflow ps --format '{{.Service}} {{.Health}}' | grep -c '^airflow-.* healthy$' || true)"
       [ "$healthy" -ge 4 ] && break
       sleep 5
     done
     docker compose --profile airflow ps --format 'table {{.Service}}\t{{.Status}}'
     if [ "$healthy" -lt 4 ]; then
-      echo "Airflow 컨테이너가 3분 안에 모두 healthy가 되지 않았습니다: docker compose --profile airflow logs --tail 50" >&2
+      echo "Airflow 컨테이너가 6분 안에 모두 healthy가 되지 않았습니다: docker compose --profile airflow logs --tail 50" >&2
       exit 1
     fi
   fi

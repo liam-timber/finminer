@@ -7,7 +7,8 @@ x-airflow-common: &airflow-common
     org.springframework.boot.ignore: 'true'
   environment: &airflow-common-env
     AIRFLOW__CORE__EXECUTOR: 'LocalExecutor'
-    AIRFLOW__CORE__PARALLELISM: '8'
+    # CPU 2개 서버 (#205). DAG 작업은 큐에 넣고 기다리기만 해서 동시 4개면 충분
+    AIRFLOW__CORE__PARALLELISM: '4'
     AIRFLOW__CORE__AUTH_MANAGER: 'airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager'
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: 'postgresql+psycopg://airflow:${AIRFLOW_DB_PASSWORD:-}@postgres:5432/airflow'
     AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY:-}'
@@ -295,11 +296,11 @@ services:
       - '127.0.0.1:${AIRFLOW_PORT:-8089}:8080'
     mem_limit: '768m'
     healthcheck:
-      test: ['CMD', 'curl', '--fail', 'http://localhost:8080/api/v2/monitor/health']
+      test: ['CMD', 'curl', '--fail', '--silent', 'http://localhost:8080/api/v2/monitor/health']
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 60s
+      start_period: 120s
     depends_on:
       <<: *airflow-common-depends-on
       airflow-init:
@@ -311,11 +312,12 @@ services:
     command: ['scheduler']
     mem_limit: '768m'
     healthcheck:
-      test: ['CMD-SHELL', 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      # 내장 HTTP 상태 주소 (ENABLE_HEALTH_CHECK, 8974). `airflow jobs check`는 CPU 2개 서버에서 10초를 넘겼다 (#205)
+      test: ['CMD', 'curl', '--fail', '--silent', 'http://localhost:8974/health']
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 60s
+      start_period: 120s
     depends_on:
       <<: *airflow-common-depends-on
       airflow-init:
@@ -327,11 +329,12 @@ services:
     command: ['dag-processor']
     mem_limit: '512m'
     healthcheck:
+      # HTTP 상태 주소가 없어 명령으로. Airflow를 불러오느라 느려서 넉넉히 (#205)
       test: ['CMD-SHELL', 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
-      interval: 30s
-      timeout: 10s
+      interval: 60s
+      timeout: 60s
       retries: 5
-      start_period: 60s
+      start_period: 180s
     depends_on:
       <<: *airflow-common-depends-on
       airflow-init:
@@ -343,11 +346,12 @@ services:
     command: ['triggerer']
     mem_limit: '384m'
     healthcheck:
+      # HTTP 상태 주소가 없어 명령으로. Airflow를 불러오느라 느려서 넉넉히 (#205)
       test: ['CMD-SHELL', 'airflow jobs check --job-type TriggererJob --hostname "$${HOSTNAME}"']
-      interval: 30s
-      timeout: 10s
+      interval: 60s
+      timeout: 60s
       retries: 5
-      start_period: 60s
+      start_period: 180s
     depends_on:
       <<: *airflow-common-depends-on
       airflow-init:
