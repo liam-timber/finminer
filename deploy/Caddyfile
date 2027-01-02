@@ -31,7 +31,7 @@
 		reverse_proxy api:8080
 	}
 
-	# 그 밖은 화면. web 컨테이너 계약: non-root, :8080에서 정적 파일 + SPA 라우팅 (finminer-web Dockerfile)
+	# 그 밖은 화면. web 컨테이너 조건: non-root, :8080에서 정적 파일 + SPA 라우팅 (finminer-web Dockerfile)
 	handle {
 		reverse_proxy web:8080
 	}

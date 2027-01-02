@@ -46,7 +46,7 @@ KOSPI·KOSDAQ 시세·재무·배당·공시·무역 데이터를 수집하는 �
 - 컨테이너 안의 DB·Redis 접속 주소(`postgres:5432`, `redis:6379`)만 compose `environment`에서 덮어쓴다 (compose 네트워크 배선이라 .env 규칙의 예외. 127.0.0.1 바인딩처럼).
 - 수집기 로그는 서버에서 JSON 한 줄씩 (`LOG_FORMAT=json`). 집계할 값은 `extra={"event": ...}`로 남기고 키는 `log.EXTRA_FIELDS`에 등록한다 (나중에 Loki·Grafana).
 - Kafka는 VI·실시간 수집(#15, #24) 때 도입한다. 그 전에는 Redis 작업 큐로 충분하다.
-- 프론트엔드 코드는 이 저장소에 두지 않는다 (`finminer-web`). 프론트와의 계약은 `api/`의 OpenAPI 명세 (springdoc, 첫 API #21·#22와 함께 도입). 응답을 바꾸면 명세가 바뀌고 프론트 클라이언트가 다시 생성된다. 프론트 이슈는 `finminer-web`에 만든다.
+- 프론트엔드 코드는 이 저장소에 두지 않는다 (`finminer-web`). 프론트는 `api/`의 OpenAPI 명세를 보고 연동한다 (springdoc, 첫 API #21·#22와 함께 도입). 응답을 바꾸면 명세가 바뀌고 프론트 클라이언트가 다시 생성된다. 프론트 이슈는 `finminer-web`에 만든다.
 - 모바일 앱은 만들지 않는다.
 - `compose.yaml`과 `.env`는 저장소 루트에 두고 모든 모듈이 함께 쓴다. `api/`는 `../.env`, `../compose.yaml`을 참조한다.
 

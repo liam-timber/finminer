@@ -162,7 +162,7 @@ services:
     restart: unless-stopped
 
   # 화면 (finminer-web 저장소, 비공개). Dockerfile은 finminer-web에 있다.
-  # 계약: non-root, :8080에서 정적 파일 + SPA 라우팅, 특별한 권한 없음 (cap_drop ALL에서 동작)
+  # 조건: non-root, :8080에서 정적 파일 + SPA 라우팅, 특별한 권한 없음 (cap_drop ALL에서 동작)
   web:
     build: '${WEB_SRC_DIR:-../finminer-web}'
     image: 'finminer-web:local'
