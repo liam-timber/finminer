@@ -1,0 +1,19 @@
+# finminer 서버 crontab — Airflow 전환을 마친 뒤의 전체 (#207). 서버 시간대가 Asia/Seoul이라 시각은 KST.
+# 수집 예약은 Airflow DAG가 맡는다 (finminer_morning 07:30, finminer_evening 18:30, finminer_retry 21:00).
+# cron에는 Airflow가 멈춰도 돌아야 하는 것만 남긴다: 로그 정리, DB 백업.
+#
+# 전환 절차는 docs/deploy.md "Airflow로 예약 옮기기". 전환 중에는 deploy/crontab.example에서 줄을 빼며 옮긴다.
+# 전환을 마치면 이 파일로 바꾼다:
+#   crontab -l > /tmp/crontab.before && crontab deploy/crontab.airflow.example
+#
+# VM은 평일 06:00에 켜지고 매일 23:00에 꺼진다 (GCP 인스턴스 일정, infra/ #97·#138).
+
+PATH=/usr/local/bin:/usr/bin:/bin
+
+# 수집기 로그 파일 90일 보관 (#92)
+30 6 * * 1-5   find /home/liam/dev/finminer/logs/collector -name '*.log' -mtime +90 -delete
+# Airflow 작업 로그 90일 보관 (#207). 실행마다 폴더가 생기므로 빈 폴더도 지운다
+35 6 * * 1-5   find /home/liam/dev/finminer/logs/airflow -type f -mtime +90 -delete; find /home/liam/dev/finminer/logs/airflow -mindepth 1 -type d -empty -delete
+
+# DB 백업: 저녁 수집 중에 돌아도 된다 (pg_dump는 일관된 시점 스냅샷). VM이 꺼지기 전 (pg_dump → /mnt/data/backup → GCS, 로컬은 최근 2개, #194)
+30 20 * * 1-5  /home/liam/dev/finminer/deploy/backup/pg_backup.sh >> /home/liam/app/backup/backup.log 2>&1

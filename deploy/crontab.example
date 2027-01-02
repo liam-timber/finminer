@@ -1,4 +1,6 @@
 # finminer 서버 crontab 전체 (#41, #97). 서버 시간대가 Asia/Seoul이라 시각은 KST.
+# Airflow로 수집 예약을 옮기는 중 (#207): DAG를 켤 때마다 해당 줄을 뺀다 (docs/deploy.md "Airflow로 예약 옮기기").
+# 전환을 마친 뒤의 전체는 deploy/crontab.airflow.example
 # 등록: 이 파일이 crontab 전체다. 지금 crontab을 통째로 바꾼다 (crontab -l로 먼저 확인)
 #   crontab deploy/crontab.example
 # 작업을 큐에 넣기만 한다. 실제 수집은 collector 워커가 하고, 로그는 logs/collector/<작업>/<날짜>.log.
@@ -15,6 +17,8 @@ PATH=/usr/local/bin:/usr/bin:/bin
 
 # 수집기 로그 파일 90일 보관 (#92)
 30 6 * * 1-5   find /home/liam/dev/finminer/logs/collector -name '*.log' -mtime +90 -delete
+# Airflow 작업 로그 90일 보관 (#207). 실행마다 폴더가 생기므로 빈 폴더도 지운다
+35 6 * * 1-5   find /home/liam/dev/finminer/logs/airflow -type f -mtime +90 -delete; find /home/liam/dev/finminer/logs/airflow -mindepth 1 -type d -empty -delete
 
 # 종목 마스터: 장 시작 전. 그날 신규 상장 종목이 저녁 수집에 들어가게
 30 7 * * 1-5   /home/liam/dev/finminer/scripts/enqueue.sh ls.stock_master --target-date today

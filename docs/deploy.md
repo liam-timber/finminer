@@ -302,7 +302,7 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
 ## Airflow (#203)
 
 예약·순서·감시를 Airflow DAG가 맡는다 (A 방식). **실행은 지금처럼 Redis 작업 큐 + 워커**가 하고, DAG는 큐에 작업을 넣고 `collection_run`으로 끝나기를 기다린다.
-1단계(#203)는 Airflow를 띄우고 확인 DAG(`finminer_healthcheck`)까지. 아침·저녁 DAG와 cron 이전은 2단계.
+1단계(#203)는 Airflow를 띄우고 확인 DAG(`finminer_healthcheck`)까지, 2단계(#207)는 수집 DAG와 cron 이전.
 
 | 컨테이너 | 하는 일 | 메모리 상한 (로컬 실측 사용량) |
 |---|---|---|
@@ -314,7 +314,7 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
 
 - Airflow 3.4.1 공식 이미지 그대로 (redis·psycopg가 들어 있어 따로 설치 안 함). 메타DB는 같은 PostgreSQL 안의 `airflow` DB·계정 (finminer DB와 분리)
 - DAG 파일: 저장소 `airflow/dags/` (읽기 전용 연결). `git pull`이면 반영된다. 새 DAG는 **꺼진 채로** 생긴다 (`DAGS_ARE_PAUSED_AT_CREATION`)
-- 작업 로그: `logs/airflow/` (90일 정리 cron은 `logs/collector`만 본다. Airflow 로그 정리는 2단계)
+- 작업 로그: `logs/airflow/` (cron이 90일 지난 파일과 빈 폴더를 지운다, #207)
 - 메모리 상한: 스왑 없는 VM이라 Airflow가 넘치면 Airflow 컨테이너만 재시작되고 DB·워커는 남는다
 - 상태 검사 (#205): scheduler는 내장 HTTP(`:8974/health`), triggerer·dag-processor는 `airflow jobs check`(느려서 제한 60초). CPU 2개 서버에서 명령이 10초를 넘겨 unhealthy로 보였다 (실제로는 정상)
 
@@ -334,6 +334,41 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
    docker compose exec -T airflow-scheduler airflow dags trigger finminer_healthcheck
    docker compose exec -T airflow-scheduler airflow dags list-runs finminer_healthcheck
    ```
+
+### 수집 DAG (#207)
+| DAG | 예약 (KST) | 순서 | cron에서 대신하는 줄 |
+|---|---|---|---|
+| `finminer_morning` | 평일 07:30 | 종목 마스터 → DART 회사 / 공휴일 → 거래일 달력 | 07:30·07:40·07:50 |
+| `finminer_evening` | 평일 18:30 | [주식시세, 일봉] → 수정 계수 / 일봉 → 달력 → 배당 / [수정 계수, 배당] → 수정주가. 수급·지수 나란히, 공시 → 재무 | 18:00·18:30(3줄)·20:00·20:40 |
+| `finminer_retry` | 평일 21:00 | 실패 재수집 (저녁 DAG에 붙이면 앞 작업 실패가 가려져 따로) | 21:00 |
+
+- 작업 하나 = 그룹 안의 `enqueue`(큐에 넣기) → `wait`(1분마다 `collection_run`의 그 job_id 마지막 행 확인). SUCCESS면 다음, FAILED면 실패(워커가 이미 재시도함), RUNNING·RETRYING·DEFERRED면 기다림
+- 센서 제한 3시간. DART(공시·재무)는 2시간 안에 안 끝나면 **실패가 아니라 건너뜀** (예산이 차면 다음 날 06:10으로 미뤄지는 작업이라. 작업은 큐에 남아 이어서 돈다)
+- 저녁 DAG는 22:45까지 (23:00 VM 종료 전), 놓친 날은 몰아서 돌리지 않는다 (catchup 없음, 일봉 등이 최근 14일을 다시 받음), 같은 DAG가 겹쳐 돌지 않는다
+- `target_date`는 실행 시각의 KST 날짜 (cron `--target-date today`와 같음). 손으로 실행하면 그 순간의 KST 날짜
+- 일봉 뒤 수정 계수·달력, 공시 뒤 재무, 배당 뒤 수정주가는 DAG가 순서를 맡는다. 수집 작업의 `then`은 cron 줄에서만 넘기므로 DAG로 옮기면 두 번 돌지 않는다
+- **DAG를 켜는 순간 가장 최근에 지난 예약 시각의 실행이 한 번 바로 돈다** (로컬 실측: 켜자마자 전날 07:30 실행이 생김). 수집은 멱등이라 데이터는 괜찮지만, 저녁 DAG를 낮에 켜면 저녁 수집(약 1시간)이 낮에 한 번 돈다
+
+### Airflow로 예약 옮기기 (#207)
+cron과 DAG가 같은 작업을 둘 다 넣으면 두 번 돈다. 그래서 **DAG를 켜는 것과 cron 줄을 빼는 것을 같이** 한다.
+1. 배포 (DAG는 꺼진 채로 생김): `git pull` (DAG 파일은 연결돼 있어 바로 보임). DAG 목록 확인 `docker compose exec -T airflow-scheduler airflow dags list`
+2. **아침**: 07:30~08:00 아침 수집이 끝난 뒤 (켜는 순간 한 번 도는 게 그날 아침 실행과 같은 날짜라 무해)
+   ```bash
+   crontab -l > /tmp/crontab.before
+   crontab -l | grep -v -e 'ls.stock_master' -e 'dart.company' -e 'datagokr.holiday' | crontab -
+   docker compose exec -T airflow-scheduler airflow dags unpause finminer_morning
+   ```
+   다음 날 07:30 실행을 화면(또는 `airflow dags list-runs finminer_morning`)에서 확인
+3. **저녁·재수집** (아침이 며칠 잘 돈 뒤): 21:00 재수집이 끝난 뒤 (켜는 순간의 실행이 그날 저녁 실행과 겹치지 않게)
+   ```bash
+   crontab -l > /tmp/crontab.before
+   crontab -l | grep -v -e 'datagokr.stock_price' -e 'ls.daily_price' -e 'ls.investor_flow' -e 'ls.index_daily' \
+     -e 'dart.disclosure' -e 'datagokr.dividend' -e 'collector.retry_failures' | crontab -
+   docker compose exec -T airflow-scheduler airflow dags unpause finminer_evening
+   docker compose exec -T airflow-scheduler airflow dags unpause finminer_retry
+   ```
+4. 다 옮기면 `crontab deploy/crontab.airflow.example` (로그 정리·백업만 남음)과 같은지 `crontab -l`로 확인
+5. 되돌리기: DAG를 끄고(`airflow dags pause ...`) `crontab /tmp/crontab.before`
 
 ### 실행 기록 상태 (#203, V13)
 `collection_run.status`: RUNNING → SUCCESS / FAILED(최종 실패) / RETRYING(다시 시도 예정) / DEFERRED(예산 초과 등으로 미룸).
