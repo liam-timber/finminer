@@ -6,6 +6,7 @@
 #   scripts/deploy.sh api        # API·gateway만 (#188)
 #   scripts/deploy.sh web        # 웹·gateway만. Flyway도 건너뛴다 (웹은 DB를 쓰지 않음, #188)
 #   scripts/deploy.sh collector  # 수집기만
+#   scripts/deploy.sh airflow    # Airflow만 (#203): 메타DB 준비 → 스키마 → 4개 컨테이너. 수집기·API는 그대로
 #
 # 1) main 최신으로 (작업 트리가 깨끗할 때만). pull로 이 스크립트가 바뀌었으면 새 버전으로 다시 실행 (#95)
 # 2) postgres·redis 기동, 정상(healthy)까지 대기
@@ -22,10 +23,11 @@ set -euo pipefail
 main() {
   target="${1:-all}"
   case "$target" in
-    all|app|api|web|collector) ;;
+    all|app|api|web|collector|airflow) ;;
     *)
-      echo "사용: scripts/deploy.sh [all|app|api|web|collector]  (기본 all)" >&2
+      echo "사용: scripts/deploy.sh [all|app|api|web|collector|airflow]  (기본 all)" >&2
       echo "  app: API·웹·gateway (수집기 그대로) / api: API·gateway / web: 웹·gateway (Flyway 없음) / collector: 수집기만" >&2
+      echo "  airflow: Airflow만 (#203, 수집기·API 그대로)" >&2
       exit 2
       ;;
   esac
@@ -69,7 +71,7 @@ main() {
 
   step "로그 폴더"
   # 없으면 Docker가 root 소유로 만들어 컨테이너(서버 계정 uid)가 쓰지 못한다
-  mkdir -p logs/collector
+  mkdir -p logs/collector logs/airflow
   export HOST_UID HOST_GID
   HOST_UID="$(id -u)"
   HOST_GID="$(id -g)"
@@ -89,6 +91,30 @@ main() {
   else
     step "스키마 적용 (Flyway)"
     docker compose --profile migrate run --rm flyway
+  fi
+
+  if [ "$target" = "airflow" ]; then
+    step "Airflow (#203)"
+    for key in AIRFLOW_DB_PASSWORD AIRFLOW_JWT_SECRET AIRFLOW_FERNET_KEY AIRFLOW_ADMIN_PASSWORD; do
+      if ! grep -qE "^${key}=.+" .env; then
+        echo ".env에 ${key} 값이 없습니다 (.env.example의 Airflow 설명 참고)" >&2
+        exit 1
+      fi
+    done
+    # airflow-db-init(계정·DB) → airflow-init(메타DB 스키마·관리자) → 4개 컨테이너. 앞의 둘은 한 번 돌고 끝난다
+    docker compose --profile airflow pull --quiet
+    docker compose --profile airflow up -d
+    healthy=0
+    for _ in $(seq 1 36); do
+      healthy="$(docker compose --profile airflow ps --format '{{.Service}} {{.Health}}' | grep -c '^airflow-.* healthy$' || true)"
+      [ "$healthy" -ge 4 ] && break
+      sleep 5
+    done
+    docker compose --profile airflow ps --format 'table {{.Service}}\t{{.Status}}'
+    if [ "$healthy" -lt 4 ]; then
+      echo "Airflow 컨테이너가 3분 안에 모두 healthy가 되지 않았습니다: docker compose --profile airflow logs --tail 50" >&2
+      exit 1
+    fi
   fi
 
   if [ "$target" != "all" ] && [ "$target" != "collector" ]; then
@@ -129,7 +155,7 @@ main() {
   df -h / | tail -1
 
   step "상태"
-  docker compose --profile collector --profile app ps
+  docker compose --profile collector --profile app --profile airflow ps
   if [ "$target" = "all" ] || [ "$target" = "collector" ]; then
     docker compose --profile collector logs --tail 20 collector
   fi

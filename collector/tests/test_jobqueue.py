@@ -46,7 +46,8 @@ def test_job_flows_from_queue_to_db_and_run_record(redis_client, settings, pool)
 
 def test_failed_job_retries_then_records_failure(redis_client, settings, pool):
     queue, worker = _worker(redis_client, settings, pool, {"demo.fail": always_fails})
-    queue.enqueue(Job(type="demo.fail", params={"target_key": "005930"}))
+    job = Job(type="demo.fail", params={"target_key": "005930"})
+    queue.enqueue(job)
 
     worker.run_once(block_ms=100)          # 1회차 실패 → 지연 큐
     assert redis_client.zcard(queue.delayed) == 1
@@ -55,9 +56,11 @@ def test_failed_job_retries_then_records_failure(redis_client, settings, pool):
 
     with pool.connection() as conn:
         runs = conn.execute("SELECT status FROM collection_run ORDER BY id").fetchall()
+        job_ids = conn.execute("SELECT DISTINCT job_id FROM collection_run").fetchall()
         failures = conn.execute("SELECT target_key, error_code, retry_count FROM collection_failure").fetchall()
         leaked = conn.execute("SELECT count(*) FROM trading_calendar").fetchone()[0]
-    assert runs == [("FAILED",), ("FAILED",)]
+    assert runs == [("RETRYING",), ("FAILED",)]   # 마지막 시도만 최종 실패 (#203)
+    assert job_ids == [(job.id,)]                 # 재시도도 같은 작업 ID (Airflow가 마지막 행으로 결과를 본다)
     assert failures == [("005930", "RuntimeError", 2)]
     assert leaked == 0, "실패한 작업의 데이터는 롤백되어야 한다"
     assert redis_client.zcard(queue.delayed) == 0

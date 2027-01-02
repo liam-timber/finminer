@@ -86,7 +86,7 @@ def test_worker_defers_without_failure_record(redis_client, settings, pool):
         runs = conn.execute("SELECT status, error_message FROM collection_run").fetchall()
         failures = conn.execute("SELECT count(*) FROM collection_failure").fetchone()[0]
     delayed = [Job.from_json(m) for m in redis_client.zrange(queue.delayed, 0, -1)]
-    assert runs == [("FAILED", "미룸: 예산 초과")] and failures == 0
+    assert runs == [("DEFERRED", "미룸: 예산 초과")] and failures == 0
     assert [(j.type, j.attempt, j.params) for j in delayed] == [("demo.defer", 1, {"x": 1})]   # 시도 횟수 그대로
     assert redis_client.xpending(settings.job_stream, settings.job_group)["pending"] == 0
 

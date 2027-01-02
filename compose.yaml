@@ -1,3 +1,48 @@
+# Airflow 공통 설정 (#203). profile airflow에서만 뜬다. 실행은 지금 Redis 큐 + 워커가 하고, Airflow는 예약·순서·감시만.
+# 메타DB는 같은 PostgreSQL 안의 airflow DB·계정 (airflow-db-init이 만듦). LocalExecutor라 Celery·별도 큐 없음
+x-airflow-common: &airflow-common
+  image: 'apache/airflow:3.4.1'
+  profiles: ['airflow']
+  labels:
+    org.springframework.boot.ignore: 'true'
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: 'LocalExecutor'
+    AIRFLOW__CORE__PARALLELISM: '8'
+    AIRFLOW__CORE__AUTH_MANAGER: 'airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager'
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: 'postgresql+psycopg://airflow:${AIRFLOW_DB_PASSWORD:-}@postgres:5432/airflow'
+    AIRFLOW__CORE__FERNET_KEY: '${AIRFLOW_FERNET_KEY:-}'
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: 'Asia/Seoul'
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
+    AIRFLOW__API_AUTH__JWT_SECRET: '${AIRFLOW_JWT_SECRET:-}'
+    AIRFLOW__API_AUTH__JWT_ISSUER: 'finminer'
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    TZ: 'Asia/Seoul'
+    # DAG가 finminer 큐·DB에 접속할 때 (finminer_dags/conn.py). 컨테이너끼리라 서비스 이름과 내부 포트
+    FINMINER_PG_HOST: 'postgres'
+    FINMINER_PG_DB: '${POSTGRES_DB}'
+    FINMINER_PG_USER: '${POSTGRES_USER}'
+    FINMINER_PG_PASSWORD: '${POSTGRES_PASSWORD}'
+    FINMINER_REDIS_HOST: 'redis'
+    FINMINER_REDIS_PASSWORD: '${REDIS_PASSWORD}'
+  volumes:
+    - './airflow/dags:/opt/airflow/dags:ro'
+    - './logs/airflow:/opt/airflow/logs'
+  # Airflow 이미지는 gid 0이 필요. 로그 파일을 서버 계정으로 읽게 uid는 서버 계정 (deploy.sh가 HOST_UID를 넘김)
+  user: '${HOST_UID:-50000}:0'
+  depends_on: &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  logging:
+    driver: 'json-file'
+    options:
+      max-size: '10m'
+      max-file: '3'
+  restart: unless-stopped
+
 services:
   postgres:
     image: 'postgres:17'
@@ -204,6 +249,109 @@ services:
         max-size: '10m'
         max-file: '3'
     restart: unless-stopped
+
+  # ── Airflow (#203). profile airflow: docker compose --profile airflow up -d (scripts/deploy.sh airflow) ──
+  # 메모리 상한: 스왑 없는 VM(6.5GB)이라 Airflow가 넘치면 Airflow만 재시작되고 DB·워커는 남게
+
+  # airflow 계정·DB 만들기 (postgres 관리자 계정으로, 여러 번 돌려도 같음)
+  airflow-db-init:
+    image: 'postgres:17'
+    profiles: ['airflow']
+    labels:
+      org.springframework.boot.ignore: 'true'
+    environment:
+      - 'POSTGRES_DB=${POSTGRES_DB}'
+      - 'POSTGRES_USER=${POSTGRES_USER}'
+      - 'POSTGRES_PASSWORD=${POSTGRES_PASSWORD}'
+      - 'AIRFLOW_DB_PASSWORD=${AIRFLOW_DB_PASSWORD:-}'
+    volumes:
+      - './deploy/airflow/init-db.sh:/init-db.sh:ro'
+    entrypoint: ['bash', '/init-db.sh']
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Airflow 메타DB 스키마 적용(db migrate)과 관리자 계정 만들기. 공식 이미지 entrypoint가 _AIRFLOW_* 값으로 한다
+  airflow-init:
+    <<: *airflow-common
+    command: ['version']
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: '${AIRFLOW_ADMIN_USER:-admin}'
+      _AIRFLOW_WWW_USER_PASSWORD: '${AIRFLOW_ADMIN_PASSWORD:-}'
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-db-init:
+        condition: service_completed_successfully
+    restart: 'no'
+
+  # 화면·API. 인터넷에 열지 않고 127.0.0.1에만 (접속은 SSH·IAP 터널, docs/deploy.md)
+  airflow-apiserver:
+    <<: *airflow-common
+    command: ['api-server']
+    ports:
+      - '127.0.0.1:${AIRFLOW_PORT:-8089}:8080'
+    mem_limit: '768m'
+    healthcheck:
+      test: ['CMD', 'curl', '--fail', 'http://localhost:8080/api/v2/monitor/health']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # 예약에 맞춰 DAG를 돌리고 작업을 실행 (LocalExecutor: 작업이 이 컨테이너 안에서 돈다. 작업은 큐에 넣고 기다리기만)
+  airflow-scheduler:
+    <<: *airflow-common
+    command: ['scheduler']
+    mem_limit: '768m'
+    healthcheck:
+      test: ['CMD-SHELL', 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # DAG 파일을 읽어 해석 (Airflow 3에서 스케줄러와 분리)
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: ['dag-processor']
+    mem_limit: '512m'
+    healthcheck:
+      test: ['CMD-SHELL', 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # 기다리는 작업(deferrable 센서)을 모아서 처리
+  airflow-triggerer:
+    <<: *airflow-common
+    command: ['triggerer']
+    mem_limit: '384m'
+    healthcheck:
+      test: ['CMD-SHELL', 'airflow jobs check --job-type TriggererJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:

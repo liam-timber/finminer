@@ -137,7 +137,7 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
 
 ## 다시 배포 (코드가 바뀌었을 때)
 
-`scripts/deploy.sh [all|app|api|web|collector]` 한 번 (#120, #188). 바뀐 쪽만 배포한다.
+`scripts/deploy.sh [all|app|api|web|collector|airflow]` 한 번 (#120, #188, #203). 바뀐 쪽만 배포한다.
 
 | 대상 | 하는 일 | 언제 |
 |---|---|---|
@@ -145,6 +145,7 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
 | `app` | Flyway → API·웹 빌드·재시작·gateway. **수집기는 건드리지 않는다** | API·웹이 함께 바뀌었을 때, 백필 중에도 |
 | `api` | Flyway → API 빌드·재시작·gateway (웹 저장소 pull 안 함) | API만 바뀌었을 때 |
 | `web` | finminer-web pull → 웹 빌드·재시작·gateway. **Flyway 건너뜀** (웹은 DB를 쓰지 않음) | 프론트만 바뀌었을 때 |
+| `airflow` | Flyway → airflow 계정·DB → 메타DB 스키마 → Airflow 4개 컨테이너 (#203). 수집기·API는 그대로 | Airflow 설정·이미지가 바뀌었을 때 (DAG 파일만 바뀌면 `git pull`로 충분) |
 | `collector` | Flyway → 수집기 빌드·재시작 | 수집기만 바뀌었을 때 |
 
 끝에 빌드가 남긴 것을 정리한다 (#156): 이름표 없는 옛 이미지(`docker image prune -f`)와 빌드 캐시(최근 2GB만 남김, `docker builder prune -f --keep-storage 2GB`). 배포마다 루트 디스크(`/var/lib/containerd`)에 쌓이기 때문이다. 볼륨(DB·Redis)은 건드리지 않는다. 손으로 정리할 때도 `--volumes`, `volume prune`, `down -v`는 쓰지 않는다.
@@ -297,6 +298,45 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
 - 저장소 루트에 `Dockerfile`. 빌드 결과는 정적 파일 + SPA 라우팅 (모르는 경로는 `index.html`)
 - **non-root, :8080**, 특별한 리눅스 권한 없이 동작 (compose가 `cap_drop: ALL`, 읽기 전용 파일 시스템, `/tmp`만 쓰기)
 - API는 같은 출처 `/api` (API 주소를 빌드에 넣지 않는다)
+
+## Airflow (#203)
+
+예약·순서·감시를 Airflow DAG가 맡는다 (A 방식). **실행은 지금처럼 Redis 작업 큐 + 워커**가 하고, DAG는 큐에 작업을 넣고 `collection_run`으로 끝나기를 기다린다.
+1단계(#203)는 Airflow를 띄우고 확인 DAG(`finminer_healthcheck`)까지. 아침·저녁 DAG와 cron 이전은 2단계.
+
+| 컨테이너 | 하는 일 | 메모리 상한 (로컬 실측 사용량) |
+|---|---|---|
+| `airflow-apiserver` | 화면·API (127.0.0.1:8089에만) | 768MB (약 270MB) |
+| `airflow-scheduler` | 예약에 맞춰 DAG 실행 (LocalExecutor, 작업이 이 안에서 돈다) | 768MB (약 260MB) |
+| `airflow-dag-processor` | DAG 파일 해석 | 512MB (약 215MB) |
+| `airflow-triggerer` | 기다리는 작업(deferrable 센서) | 384MB (약 225MB) |
+| `airflow-db-init`, `airflow-init` | 한 번 돌고 끝남: airflow 계정·DB, 메타DB 스키마·관리자 | — |
+
+- Airflow 3.4.1 공식 이미지 그대로 (redis·psycopg가 들어 있어 따로 설치 안 함). 메타DB는 같은 PostgreSQL 안의 `airflow` DB·계정 (finminer DB와 분리)
+- DAG 파일: 저장소 `airflow/dags/` (읽기 전용 연결). `git pull`이면 반영된다. 새 DAG는 **꺼진 채로** 생긴다 (`DAGS_ARE_PAUSED_AT_CREATION`)
+- 작업 로그: `logs/airflow/` (90일 정리 cron은 `logs/collector`만 본다. Airflow 로그 정리는 2단계)
+- 메모리 상한: 스왑 없는 VM이라 Airflow가 넘치면 Airflow 컨테이너만 재시작되고 DB·워커는 남는다
+
+### 처음 한 번
+1. 서버 `.env`에 네 줄 (값 만들기는 `.env.example`의 Airflow 설명):
+   ```
+   AIRFLOW_DB_PASSWORD=
+   AIRFLOW_JWT_SECRET=
+   AIRFLOW_FERNET_KEY=
+   AIRFLOW_ADMIN_PASSWORD=
+   ```
+2. `scripts/deploy.sh airflow` → Flyway(V13) → airflow 계정·DB → 메타DB 스키마·관리자 → 4개 컨테이너 healthy 확인. 수집기·API는 그대로
+3. 화면 (Mac에서 IAP 터널): `gcloud compute ssh finminer-dev --zone asia-northeast3-c --tunnel-through-iap -- -L 8089:localhost:8089 -N` → `http://localhost:8089` (계정 admin, `.env`의 비밀번호)
+4. 확인 DAG: 화면에서 `finminer_healthcheck`를 켜고 실행 → `check_redis`(큐 대기·처리 중 수), `check_db`(최근 24시간 실행 기록 상태별 수)가 초록이면 연결 정상. 서버 셸에서는
+   ```bash
+   docker compose exec -T airflow-scheduler airflow dags unpause finminer_healthcheck
+   docker compose exec -T airflow-scheduler airflow dags trigger finminer_healthcheck
+   docker compose exec -T airflow-scheduler airflow dags list-runs finminer_healthcheck
+   ```
+
+### 실행 기록 상태 (#203, V13)
+`collection_run.status`: RUNNING → SUCCESS / FAILED(최종 실패) / RETRYING(다시 시도 예정) / DEFERRED(예산 초과 등으로 미룸).
+같은 작업의 재시도·미룸은 같은 `job_id`로 행이 쌓이고, 마지막 행이 현재 상태다. 전에는 미룸도 FAILED로 남았다 (V13이 기존 미룸 행을 DEFERRED로 바꿈).
 
 ## 모니터링 (다음 단계: Prometheus·Grafana)
 

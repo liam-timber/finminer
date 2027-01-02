@@ -391,7 +391,8 @@ class Worker:
         started = time.monotonic()
         try:
             with self.pool.connection() as conn:
-                run_id = runs.start_run(conn, job.type, job.target_date_value, job.params | {"_attempt": job.attempt})
+                run_id = runs.start_run(conn, job.type, job.target_date_value, job.params | {"_attempt": job.attempt},
+                                        job_id=job.id)
                 conn.commit()  # RUNNING 상태를 바로 보이게
                 add_log_context(run_id=run_id)
                 log.info("작업 시작 %s (target_date=%s)", job.type, job.target_date, extra={"event": "job_start"})
@@ -436,8 +437,8 @@ class Worker:
                         "duration_ms": int((time.monotonic() - started) * 1000)})
         last = job.attempt >= self.settings.job_max_attempts
         with self.pool.connection() as conn:
-            if run_id is not None:
-                runs.finish_run(conn, run_id, status="FAILED", error_message=message)
+            if run_id is not None:   # 마지막 시도만 FAILED, 그 전은 다시 시도할 예정이라 RETRYING (#203)
+                runs.finish_run(conn, run_id, status="FAILED" if last else "RETRYING", error_message=message)
                 if last:
                     retry_ids = retry_failure_ids(job)
                     if retry_ids:  # 재수집 작업 전체가 실패: 원래 실패 행들의 횟수만 올린다
@@ -455,13 +456,13 @@ class Worker:
         q.schedule(retry, delay)  # 원래 큐의 지연 목록으로
 
     def _on_defer(self, q: JobQueue, job: Job, run_id: int | None, deferred: DeferJob, started: float) -> None:
-        """실패가 아니라 미룸: 같은 시도 횟수로 지연 큐에. 실패 기록은 남기지 않는다."""
+        """실패가 아니라 미룸: 같은 시도 횟수로 지연 큐에. 실패 기록은 남기지 않고 실행 기록은 DEFERRED (#203)."""
         log.warning("작업 미룸 %s %s: %s (%.0f분 뒤)", job.type, job.id, deferred.reason, deferred.delay_sec / 60, extra={
             "event": "job_deferred", "delay_sec": round(deferred.delay_sec),
             "duration_ms": int((time.monotonic() - started) * 1000)})
         if run_id is not None:
             with self.pool.connection() as conn:
-                runs.finish_run(conn, run_id, status="FAILED", error_message=_truncate(f"미룸: {deferred.reason}"))
+                runs.finish_run(conn, run_id, status="DEFERRED", error_message=_truncate(f"미룸: {deferred.reason}"))
                 conn.commit()
         q.schedule(Job(type=job.type, params=job.params, target_date=job.target_date, attempt=job.attempt, id=job.id),
                    deferred.delay_sec)
@@ -469,7 +470,7 @@ class Worker:
     def _fail_permanently(self, job: Job, message: str) -> None:
         log.error("%s (%s)", message, job.id)
         with self.pool.connection() as conn:
-            run_id = runs.start_run(conn, job.type, job.target_date_value, job.params)
+            run_id = runs.start_run(conn, job.type, job.target_date_value, job.params, job_id=job.id)
             runs.finish_run(conn, run_id, status="FAILED", error_message=message)
             runs.record_failure(conn, run_id, _target_key(job), error_code="UNKNOWN_JOB", error_message=message)
             conn.commit()
