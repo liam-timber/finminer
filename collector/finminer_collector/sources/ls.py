@@ -66,13 +66,15 @@ class TrSpec:
 
 # 조회 전용으로 확인한 TR만. 새 TR을 넣을 때는 주문·정정·취소 계열이 아닌지 명세로 확인한다
 ALLOWED_TRS: dict[str, TrSpec] = {
-    # LS 명세 transactionPerSec: t9945 2, t8410 1, t1717 1, t1305 1.
+    # LS 명세 transactionPerSec: t9945 2, t8410 1, t1717 1, t1305 1, t8429 1.
     # 네트워크 지연으로 서버에서 두 요청이 같은 1초에 잡히지 않게 한도의 90%로 둔다
     "t9945": TrSpec("t9945", "/stock/market-data", RateLimit(capacity=1, refill_per_sec=1.8)),  # 종목 마스터
     "t8410": TrSpec("t8410", "/stock/chart", RateLimit(capacity=1, refill_per_sec=0.9)),        # 일·주·월봉
     "t1717": TrSpec("t1717", "/stock/frgr-itt", RateLimit(capacity=1, refill_per_sec=0.9)),     # 투자자별 매매
     # t1305는 0.9건으로도 혼자 돌 때 15~30초에 한 번 한도 초과(IGW00201)가 나서 0.7건(약 1.43초 간격)으로 (#168)
     "t1305": TrSpec("t1305", "/stock/market-data", RateLimit(capacity=1, refill_per_sec=0.7)),  # 기간별주가 (기준가, #20)
+    # t8429 명세 transactionPerSec 1. 지수 일봉 (#26)
+    "t8429": TrSpec("t8429", "/indtp/chart", RateLimit(capacity=1, refill_per_sec=0.9)),          # 업종차트(일주월)
 }
 
 

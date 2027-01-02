@@ -42,6 +42,7 @@ TARGET_PARAMS: dict[str, str] = {
     "ls.price_adjustment": "stock_codes",
     "dart.disclosure": "corp_codes",
     "calc.price_adjusted": "stock_codes",   # #183: 실패 종목만 (전체 계산을 다시 넣어 20:40 계산과 겹쳤다)
+    "ls.index_daily": "index_codes",        # #26: 실패한 지수만
     "dart.financial": "corp_codes",         # #183: 실패한 회사만 (이미 받은 보고서는 건너뜀)
 }
 
