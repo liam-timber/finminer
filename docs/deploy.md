@@ -307,7 +307,7 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
 | 컨테이너 | 하는 일 | 메모리 상한 (로컬 실측 사용량) |
 |---|---|---|
 | `airflow-apiserver` | 화면·API (127.0.0.1:8089에만) | 768MB (약 270MB) |
-| `airflow-scheduler` | 예약에 맞춰 DAG 실행 (LocalExecutor, 작업이 이 안에서 돈다) | 768MB (약 260MB) |
+| `airflow-scheduler` | 예약에 맞춰 DAG 실행 (LocalExecutor, 동시 작업 4개, 작업이 이 안에서 돈다) | 768MB (약 260MB) |
 | `airflow-dag-processor` | DAG 파일 해석 | 512MB (약 215MB) |
 | `airflow-triggerer` | 기다리는 작업(deferrable 센서) | 384MB (약 225MB) |
 | `airflow-db-init`, `airflow-init` | 한 번 돌고 끝남: airflow 계정·DB, 메타DB 스키마·관리자 | — |
@@ -316,6 +316,7 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
 - DAG 파일: 저장소 `airflow/dags/` (읽기 전용 연결). `git pull`이면 반영된다. 새 DAG는 **꺼진 채로** 생긴다 (`DAGS_ARE_PAUSED_AT_CREATION`)
 - 작업 로그: `logs/airflow/` (90일 정리 cron은 `logs/collector`만 본다. Airflow 로그 정리는 2단계)
 - 메모리 상한: 스왑 없는 VM이라 Airflow가 넘치면 Airflow 컨테이너만 재시작되고 DB·워커는 남는다
+- 상태 검사 (#205): scheduler는 내장 HTTP(`:8974/health`), triggerer·dag-processor는 `airflow jobs check`(느려서 제한 60초). CPU 2개 서버에서 명령이 10초를 넘겨 unhealthy로 보였다 (실제로는 정상)
 
 ### 처음 한 번
 1. 서버 `.env`에 네 줄 (값 만들기는 `.env.example`의 Airflow 설명):
@@ -325,7 +326,7 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
    AIRFLOW_FERNET_KEY=
    AIRFLOW_ADMIN_PASSWORD=
    ```
-2. `scripts/deploy.sh airflow` → Flyway(V13) → airflow 계정·DB → 메타DB 스키마·관리자 → 4개 컨테이너 healthy 확인. 수집기·API는 그대로
+2. `scripts/deploy.sh airflow` → Flyway(V13) → airflow 계정·DB → 메타DB 스키마·관리자 → 4개 컨테이너 healthy 확인 (최대 6분). Airflow 이미지만 받고 Airflow 서비스만 올린다 (DB·Redis·수집기·API는 그대로, #205)
 3. 화면 (Mac에서 IAP 터널): `gcloud compute ssh finminer-dev --zone asia-northeast3-c --tunnel-through-iap -- -L 8089:localhost:8089 -N` → `http://localhost:8089` (계정 admin, `.env`의 비밀번호)
 4. 확인 DAG: 화면에서 `finminer_healthcheck`를 켜고 실행 → `check_redis`(큐 대기·처리 중 수), `check_db`(최근 24시간 실행 기록 상태별 수)가 초록이면 연결 정상. 서버 셸에서는
    ```bash
