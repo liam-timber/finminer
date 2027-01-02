@@ -123,7 +123,13 @@ collector·flyway는 profile이 있어야 뜬다. 로컬 `./gradlew bootRun`(com
    - 받은 뒤 이전상장일 이벤트를 고치려면 수정 계수를 저장된 값으로 다시 (9번의 `no_fetch`, LS 호출 없음)
    - 이후 평일 18:00 최근 10일 자동. 이용 조건: 공공누리 제1유형 (출처 표시)
 
-12. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
+12. **지수 일봉 (#26)**: 코스피(001) 1989-01-26, 코스닥(301) 1996-07-01부터 (LS t8429, 호출 약 36번, 1분 안팎)
+   ```bash
+   scripts/enqueue.sh ls.index_daily --params '{"from": "1985-01-01", "to": "<오늘>"}'
+   ```
+   - 이후 평일 18:30 일봉과 함께 최근 14일 자동
+
+13. **cron 등록**: `crontab -l`로 지금 내용을 확인한 뒤 `crontab deploy/crontab.example` (이 파일이 crontab 전체, 백업 줄 포함)
 
 ## 진행 확인
 
@@ -160,7 +166,7 @@ cron([`deploy/crontab.example`](../deploy/crontab.example))은 켜져 있는 시
 | 평일 07:30 | `ls.stock_master` | 장 전. 신규 상장·종목명·시장 변경, 폐지(추정) |
 | 평일 07:50 | `datagokr.holiday` → `calc.trading_calendar` | 공휴일 올해·내년 (호출 2번, #149), 이어서 달력 다시 계산 |
 | 평일 18:00 | `datagokr.stock_price` **최근 10일** | 금융위 주식시세 (#185, 하루 호출 1번). 날짜별 시장 구분 → 수정 계수의 이전상장일 판단. 자료가 올라오는 시각은 확인 필요라 최근 10일을 다시 받음 |
-| 평일 18:30 | `ls.daily_price`, `ls.investor_flow` **최근 14일** (`lookback_days`) | 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
+| 평일 18:30 | `ls.daily_price`, `ls.investor_flow`, `ls.index_daily`(#26, 코스피·코스닥, 호출 2번) **최근 14일** (`lookback_days`) | 워커 2개가 동시에 약 50분. 종목당 호출 1번이라 하루치와 같고, 꺼졌던 날·실패·늦은 정정을 메움 (확정 시각은 확인 필요) |
 | 평일 20:00 이어서 | `dart.financial` | 새로 올라온 정기보고서(원본·정정본)의 재무제표 (#17) |
 | 평일 20:30 | DB 백업 (`deploy/backup/pg_backup.sh`) | `pg_dump` → `/mnt/data/backup` → GCS(30일). 로컬은 최근 2개만 (#194). 수집 뒤, 종료 전 |
 | 평일 20:40 | `datagokr.dividend` → `calc.price_adjusted` | 배당 전체 다시 받기 (호출 8번, 1~2분, #18), 이어서 수정주가·총수익 지수 (#159) |
