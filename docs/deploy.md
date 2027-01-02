@@ -301,7 +301,7 @@ DB는 Mac에서 IAP 터널로 본다: `gcloud compute ssh finminer-dev --tunnel-
 
 ## Airflow (#203)
 
-예약·순서·감시를 Airflow DAG가 맡는다 (A 방식). **실행은 지금처럼 Redis 작업 큐 + 워커**가 하고, DAG는 큐에 작업을 넣고 `collection_run`으로 끝나기를 기다린다.
+예약·순서·감시를 Airflow DAG가 맡는다 (A 방식). 개념·용어·동작 정리는 [airflow.md](airflow.md). **실행은 지금처럼 Redis 작업 큐 + 워커**가 하고, DAG는 큐에 작업을 넣고 `collection_run`으로 끝나기를 기다린다.
 1단계(#203)는 Airflow를 띄우고 확인 DAG(`finminer_healthcheck`)까지, 2단계(#207)는 수집 DAG와 cron 이전.
 
 | 컨테이너 | 하는 일 | 메모리 상한 (로컬 실측 사용량) |
