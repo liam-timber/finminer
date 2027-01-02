@@ -1,6 +1,7 @@
 """collection_run, collection_failure 기록.
 
-- 작업 하나를 실행할 때마다 collection_run 한 행 (RUNNING → SUCCESS / FAILED)
+- 작업 하나를 실행할 때마다 collection_run 한 행 (RUNNING → SUCCESS / FAILED / RETRYING / DEFERRED, #203)
+  FAILED는 최종 실패만. 같은 작업 ID의 재시도·미룸은 job_id가 같은 행으로 쌓이고, 마지막 행이 현재 상태
 - 종목 단위 실패는 collection_failure에 쌓고, 미해결(resolved_at IS NULL)만 다시 수집한다
 """
 
@@ -11,14 +12,18 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 
-def start_run(conn: psycopg.Connection, job_name: str, target_date: date | None, params: dict[str, Any]) -> int:
+FINISH_STATUSES = ("SUCCESS", "FAILED", "RETRYING", "DEFERRED")
+
+
+def start_run(conn: psycopg.Connection, job_name: str, target_date: date | None, params: dict[str, Any],
+              job_id: str | None = None) -> int:
     with conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO collection_run (job_name, target_date, params, status)
-            VALUES (%s, %s, %s, 'RUNNING') RETURNING id
+            INSERT INTO collection_run (job_name, target_date, params, status, job_id)
+            VALUES (%s, %s, %s, 'RUNNING', %s) RETURNING id
             """,
-            (job_name, target_date, Jsonb(params)),
+            (job_name, target_date, Jsonb(params), job_id),
         )
         row = cur.fetchone()
         assert row is not None
@@ -34,7 +39,7 @@ def finish_run(
     success_count: int | None = None,
     error_message: str | None = None,
 ) -> None:
-    if status not in ("SUCCESS", "FAILED"):
+    if status not in FINISH_STATUSES:
         raise ValueError(status)
     # now()는 트랜잭션 시작 시각이라, 작업 내내 열려 있던 트랜잭션에서 쓰면 시작 직후 시각이 들어간다
     # (소요 시간이 0.00x초로 찍히던 원인). 실제 끝난 시각은 clock_timestamp()

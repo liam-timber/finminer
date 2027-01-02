@@ -116,7 +116,9 @@ Enum vi_type {
 Enum run_status {
   RUNNING
   SUCCESS
-  FAILED
+  FAILED    [note: '최종 실패 (재시도 한도를 넘김). 작업 일부(종목 등) 실패는 collection_failure']
+  RETRYING  [note: '이번 시도는 실패, 같은 작업 ID로 다시 시도할 예정 (#203)']
+  DEFERRED  [note: '실패가 아니라 미룸 (DART·공공데이터 예산 초과, 회로 차단 등). 같은 작업 ID로 나중에 다시 (#203)']
 }
 
 // ───────────────────────── 기준 데이터 ─────────────────────────
@@ -849,6 +851,7 @@ Table collection_run {
   job_name       varchar(50) [not null, note: 'DAILY_PRICE, DISCLOSURE, FINANCIAL, DIVIDEND, BACKFILL_PRICE ...']
   target_date    date        [note: '수집 대상 일자 (백필은 시작일)']
   params         jsonb        [note: '종목 범위, 기간 등 실행 조건']
+  job_id         varchar(64) [note: '큐 작업 ID (Job.id). 재시도·미룸은 같은 ID로 행이 여러 개. Airflow가 자기가 넣은 작업의 결과를 찾는다 (#203). 그 전 행은 null']
   status         run_status  [not null]
   total_count    int
   success_count  int
@@ -858,9 +861,10 @@ Table collection_run {
 
   indexes {
     (job_name, target_date)
+    job_id
   }
 
-  Note: '실패한 날짜 재수집, 백필 진행 상황 추적. API 토큰과 실시간 구독 목록은 Redis에 보관'
+  Note: '실패한 날짜 재수집, 백필 진행 상황 추적. 작업 하나의 최종 결과 = 그 job_id의 마지막 행 (SUCCESS·FAILED면 끝, RUNNING·RETRYING·DEFERRED면 진행 중). API 토큰과 실시간 구독 목록은 Redis에 보관'
 }
 
 Table collection_failure {
